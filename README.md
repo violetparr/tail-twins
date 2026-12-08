@@ -2,22 +2,26 @@
 
 A 3D homebrew game for the Nintendo 3DS about two mermaid princess sisters, Coral and Pearl.
 
-**Build 0.2: the dressing grotto and painting studio**
-- **3D mermaids with doll-like proportions:** slim waist, long neck, shell top.
-- **Painted heads:** the face is a painted texture, and a painted scalp forms the hair base.
-- **Hair as flat textured hair cards** that grow from the scalp and sway with real-time physics.
-  - **Styles:** Loose, Ponytail, Pigtails, Swept.
-  - **Hair textures:** Silk, Waves, Curls, Braids.
-  - You can also set colour, tip colour, length and how much it floats.
-- **Painting studio on the touch screen.** Paint the **face**, the **tail** and the **fins** with the stylus. Every stroke appears live on the 3D model.
-  - **Tools:** Pen, Airbrush, Fill, Erase (back to the base colour), Pick, Mirror (symmetry), Undo, Clear, and a *Design* button that cycles starting designs.
-  - **Face designs:** Doll, Glam, Sweet, Blank.
-  - **Tail designs:** Scales, Ombre, Chevron, Glitter.
-  - **Fin designs:** Rays, Lace, Ombre.
-- **Style tab:** skin tone, tail / accent / fin colours, fin shape and size, and a crown (tiara, pearls, starfish clip) in six metals.
-- **Grotto:** a giant clam vanity, coral, kelp, light shafts, caustics, bubbles, and stereoscopic 3D.
-- **Swim test:** take her for a swim around the grotto. The open ocean comes in the next build.
-- Everything saves automatically to `sdmc:/3ds/TailTwins/`.
+**Build 0.3: better mermaids, more styles, paint everything**
+- **New sculpted models.** Smooth torso and shoulders, a waist, arms with hands and fingers, a long tapered tail, side fins and frills.
+  - **Head shapes:** Oval, Heart, Round, Elfin, Regal.
+  - **Ears:** Human, Elf, Fin, Hidden.
+  - **Figures:** Slender, Classic, Curvy.
+- **Fuller hair** made from many layered locks of different widths, lengths and curves, so they weave over each other instead of lining up.
+  - Locks drape over the head instead of sticking out, and they stream behind her when she swims.
+  - **Back styles:** Long, Swept, Pony, Pigtails, Bun, Braid.
+  - **Fringes:** Side, Blunt, Curtain, Wispy, Framing, Back (pulled back).
+  - **Lock designs:** Silk, Waves, Curls, Braids, or your own painting. Sliders set length, volume, wildness and shine.
+- **Paint five parts** with the stylus, each with its own starting designs:
+  - **Face:** Doll, Glam, Sweet, Blank.
+  - **Top (front and back):** Shells, Bandeau, Halter, Scales, Pearls, Blank.
+  - **Tail:** Scales, Ombre, Chevron, Glitter, Blank.
+  - **Fins:** Fan, Fluke, Veil, Butterfly, Spiky, Blank. Fins are drawn freely on the whole canvas, so you can paint any fin shape you like.
+  - **Locks:** paint your own hair texture.
+- **Colour wheel** with a brightness bar, recent colours and an eyedropper (replaces the fixed palette).
+- **Finishes:** Matte, Satin, Gloss, Pearl (iridescent), Metal and Glitter, set separately for skin, tail, top, fins and crown.
+- **Water sliders:** Ripple, Flutter, Float, Hair flow, Fin flow, Sway, and a *Make a wave* button.
+- Saves from build 0.2 carry over: names, styles, colours, and your face and tail paintings. Fins start fresh because they are now drawn freely.
 
 ## Controls
 | | |
@@ -28,10 +32,15 @@ A 3D homebrew game for the Nintendo 3DS about two mermaid princess sisters, Cora
 | A | Studio → swim test · while swimming, hold to swim |
 | B | Back to the studio |
 | X | Undo the last paint stroke |
+| SELECT | Show / hide the frame rate |
 | Tap the selected twin's name | Rename her |
 | START | Save and quit |
 
-The camera frames whatever you are painting: the face, the tail or the fin.
+The touch screen has two groups:
+- **Paint:** Face, Top, Tail, Fins, Locks.
+- **Style:** Hair, Body, Shine, Water.
+
+The camera frames the part you are working on. When you paint the back of the top, it turns around.
 
 ## Install with a QR code (FBI)
 Every push to `main` builds the game on GitHub and publishes a release with `TailTwins.cia`, `TailTwins.3dsx` and `qr.png`.
@@ -43,9 +52,10 @@ Copy `TailTwins.3dsx` to `sdmc:/3ds/` and launch it from the Homebrew Launcher.
 
 ## How it's built
 - All game logic is plain C in `source/`. Only `source/main.c` and `source/vshader.v.pica` are 3DS-specific.
-- The CPU lights every vertex: sun, ambient, animated caustics and underwater fog.
-- The GPU then projects the vertices, applies textures and alpha-tests the hair cards.
-- Painted parts use a two-stage texture combiner: `mix(base colour, paint, paint alpha) × light`. Erasing therefore reveals the base colour, and changing the tail colour keeps your painting.
+- The CPU lights every vertex: sun, ambient, animated caustics, rim light, specular and underwater fog.
+- The GPU projects the vertices, applies textures, alpha-tests the hair, and adds the shine from a second texture unit (a white ramp, or an iridescent one for Pearl).
+- Painted parts use the texture combiner: `mix(base colour, paint, paint alpha) × light + shine`. Erasing reveals the base colour, and changing a colour keeps your painting.
+- Hair, tail, fins and frills use Verlet physics with rest-shape springs. Collisions with the head (an ellipsoid) and body (spheres) stop hair poking through.
 - `host/` runs the same game on a PC with a software renderer that mimics the 3DS GPU. It writes preview images:
 
 ```sh
@@ -56,11 +66,12 @@ mkdir -p frames && ./host/tt_host frames && python3 host/compose.py frames
 ## Layout
 | File | What it does |
 |---|---|
-| `source/mermaid.c` | Body, painted head, scalp, hair cards, tail, fins, crowns, poses |
-| `source/paint.c` | Brushes, flood fill, undo, and the face/tail/fin starting designs |
-| `source/tex.c` | Procedural textures (hair card designs, scalp, sand, bubbles, pearls) |
-| `source/r3d.c` | 3D triangle lists, materials, sorting, lighting |
-| `source/physics.c` | 3D Verlet chains (hair, tail, fins, kelp) |
+| `source/mermaid.c` | Body, heads, hair locks, tail, fins, frills, crowns, poses and physics setup |
+| `source/look.c` | The customisation settings, defaults, and save/load (including old saves) |
+| `source/paint.c` | Brushes, flood fill, undo, and the starting designs for every paintable part |
+| `source/tex.c` | Procedural textures (hair designs, scalp, sand, bubbles, pearls, shine ramp) |
+| `source/r3d.c` | 3D triangle lists, materials, finishes, sorting, lighting |
+| `source/physics.c` | Verlet chains with springs, flutter and collisions |
 | `source/world.c` | The grotto |
 | `source/game.c` | Modes, camera and the touch-screen studio |
 | `source/main.c` | 3DS renderer (citro3d + citro2d), input, keyboard |
