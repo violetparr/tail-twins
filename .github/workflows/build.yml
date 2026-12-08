@@ -1,0 +1,93 @@
+name: Build Tail Twins
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # makerom and bannertool turn the game into an installable .cia
+      - name: Cache CIA tools
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: tools
+          key: cia-tools-makerom-0.18.4-bannertool-1.2.3
+
+      - name: Build CIA tools
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p tools
+          git clone --depth 1 --branch makerom-v0.18.4 https://github.com/3DSGuy/Project_CTR.git /tmp/ctr
+          make -C /tmp/ctr/makerom deps -j"$(nproc)"
+          make -C /tmp/ctr/makerom -j"$(nproc)"
+          cp /tmp/ctr/makerom/bin/makerom tools/
+          git clone --depth 1 --branch 1.2.3 https://github.com/carstene1ns/3ds-bannertool.git /tmp/bannertool
+          cmake -S /tmp/bannertool -B /tmp/bannertool/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/bannertool/build -j"$(nproc)"
+          cp /tmp/bannertool/build/bannertool tools/
+
+      - name: Compile game (devkitARM)
+        run: |
+          docker run --rm -v "$PWD":/src -w /src devkitpro/devkitarm:latest make -j"$(nproc)"
+          sudo chown -R "$(id -u):$(id -g)" .
+          ls -la TailTwins.3dsx TailTwins.elf
+
+      - name: Package CIA
+        run: |
+          mkdir -p build
+          tools/bannertool makebanner -i meta/banner.png -a meta/banner.wav -o build/banner.bnr
+          tools/bannertool makesmdh -s "Tail Twins" -l "Two mermaid princesses" -p "Tail Twins Team" \
+            -i meta/icon.png -o build/icon.icn
+          tools/makerom -f cia -target t -exefslogo -o TailTwins.cia -elf TailTwins.elf -rsf meta/app.rsf \
+            -banner build/banner.bnr -icon build/icon.icn -major 0 -minor 1 -micro "${{ github.run_number }}"
+          ls -la TailTwins.cia
+
+      - name: Make install QR code
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq qrencode
+          URL="https://github.com/${{ github.repository }}/releases/latest/download/TailTwins.cia"
+          qrencode -s 8 -m 2 -o qr.png "$URL"
+          echo "QR_URL=$URL" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TailTwins
+          path: |
+            TailTwins.cia
+            TailTwins.3dsx
+            qr.png
+
+      - name: Publish release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Tail Twins build ${{ github.run_number }}
+          make_latest: true
+          files: |
+            TailTwins.cia
+            TailTwins.3dsx
+            qr.png
+          body: |
+            **Install on your 3DS:** open FBI → Remote Install → Scan QR Code, and scan this:
+
+            ![Install QR](https://github.com/${{ github.repository }}/releases/download/build-${{ github.run_number }}/qr.png)
+
+            The QR always points at the newest build (`${{ env.QR_URL }}`), so you can print it once and reuse it.
+            Or copy `TailTwins.3dsx` to `sdmc:/3ds/` with FTPD and launch it from the Homebrew Launcher.
+
+      - name: Job summary
+        if: github.event_name != 'pull_request'
+        run: |
+          echo "### Scan in FBI → Remote Install → Scan QR Code" >> "$GITHUB_STEP_SUMMARY"
+          echo "![QR](https://github.com/${{ github.repository }}/releases/download/build-${{ github.run_number }}/qr.png)" >> "$GITHUB_STEP_SUMMARY"
