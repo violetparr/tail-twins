@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define SS 2
 
@@ -44,7 +45,7 @@ static void sample(const Texture* t, float u, float v, float out[4])
 		}
 }
 
-typedef struct { float x, y, w; float a[7]; } SV; // screen pos, 1/z, attrs/z: u v r g b a
+typedef struct { float x, y, w; float a[9]; } SV; // screen pos, 1/z, attrs/z: u v r g b a s t
 
 static void raster_tri(const SV* p, const Material* m, bool writeZ, bool alphaTest)
 {
@@ -66,8 +67,8 @@ static void raster_tri(const SV* p, const Material* m, bool writeZ, bool alphaTe
 			float iw = w0 * p[0].w + w1 * p[1].w + w2 * p[2].w;
 			int idx = y * FW + x;
 			if (iw <= zb[idx]) continue;
-			float at[7];
-			for (int k = 0; k < 7; k++) at[k] = (w0 * p[0].a[k] + w1 * p[1].a[k] + w2 * p[2].a[k]) / iw;
+			float at[9];
+			for (int k = 0; k < 9; k++) at[k] = (w0 * p[0].a[k] + w1 * p[1].a[k] + w2 * p[2].a[k]) / iw;
 			float tc[4];
 			sample(t, at[0], at[1], tc);
 			float r, g, b, a;
@@ -78,6 +79,12 @@ static void raster_tri(const SV* p, const Material* m, bool writeZ, bool alphaTe
 				a = at[5];
 			} else {
 				r = tc[0] * at[2]; g = tc[1] * at[3]; b = tc[2] * at[4]; a = tc[3] * at[5];
+			}
+			{ // shine ramp (texture unit 1), masked by paint alpha for outfits
+				float sp[4];
+				sample(&g_tex[TEX_SPEC], at[6], at[7], sp);
+				float k = m->specMask ? tc[3] : 1.0f;
+				r += sp[0] * k; g += sp[1] * k; b += sp[2] * k;
 			}
 			if (alphaTest && a < 0x60 / 255.0f) continue;
 			if (m->pass == PASS_OPAQUE) a = 1;
@@ -102,19 +109,19 @@ static void render3d(const Frame3D* f, float eyeShift)
 			vx[k] = v3dot(d, c->right); vy[k] = v3dot(d, c->up); vz[k] = v3dot(d, c->fwd);
 		}
 		// clip against the near plane (polygon of up to 4 verts)
-		float poly[4][10];
+		float poly[4][12];
 		int np = 0;
 		for (int k = 0; k < 3; k++) {
 			int j = (k + 1) % 3;
 			const Vtx* a = &t->v[k];
 			const Vtx* b = &t->v[j];
-			float A[10] = { vx[k], vy[k], vz[k], a->u, a->v, (a->c & 255) / 255.0f, ((a->c >> 8) & 255) / 255.0f, ((a->c >> 16) & 255) / 255.0f, ((a->c >> 24) & 255) / 255.0f, 0 };
-			float B[10] = { vx[j], vy[j], vz[j], b->u, b->v, (b->c & 255) / 255.0f, ((b->c >> 8) & 255) / 255.0f, ((b->c >> 16) & 255) / 255.0f, ((b->c >> 24) & 255) / 255.0f, 0 };
+			float A[12] = { vx[k], vy[k], vz[k], a->u, a->v, (a->c & 255) / 255.0f, ((a->c >> 8) & 255) / 255.0f, ((a->c >> 16) & 255) / 255.0f, ((a->c >> 24) & 255) / 255.0f, a->s, a->t, 0 };
+			float B[12] = { vx[j], vy[j], vz[j], b->u, b->v, (b->c & 255) / 255.0f, ((b->c >> 8) & 255) / 255.0f, ((b->c >> 16) & 255) / 255.0f, ((b->c >> 24) & 255) / 255.0f, b->s, b->t, 0 };
 			bool ina = A[2] >= nearZ, inb = B[2] >= nearZ;
 			if (ina) memcpy(poly[np++], A, sizeof(A));
 			if (ina != inb && np < 4) {
 				float s = (nearZ - A[2]) / (B[2] - A[2]);
-				for (int q = 0; q < 10; q++) poly[np][q] = A[q] + (B[q] - A[q]) * s;
+				for (int q = 0; q < 12; q++) poly[np][q] = A[q] + (B[q] - A[q]) * s;
 				np++;
 			}
 		}
@@ -125,7 +132,7 @@ static void render3d(const Frame3D* f, float eyeShift)
 			sv[k].x = (FW * 0.5f) + (poly[k][0] / z) / (th * aspect) * (FW * 0.5f);
 			sv[k].y = (FH * 0.5f) - (poly[k][1] / z) / th * (FH * 0.5f);
 			sv[k].w = 1.0f / z;
-			for (int q = 0; q < 6; q++) sv[k].a[q] = poly[k][3 + q] / z;
+			for (int q = 0; q < 8; q++) sv[k].a[q] = poly[k][3 + q] / z;
 		}
 		bool blend = m->pass == PASS_BLEND;
 		SV tri[3] = { sv[0], sv[1], sv[2] };
@@ -140,10 +147,10 @@ static void raster2d_tri(const Tri* t)
 	SV p[3];
 	for (int k = 0; k < 3; k++) {
 		p[k].x = t->x[k] * SS; p[k].y = t->y[k] * SS; p[k].w = 1;
-		p[k].a[0] = 0.5f; p[k].a[1] = 0.5f;
+		p[k].a[0] = 0.5f; p[k].a[1] = 0.5f; p[k].a[6] = 0; p[k].a[7] = 0;
 		for (int q = 0; q < 4; q++) p[k].a[2 + q] = ((t->c[k] >> (q * 8)) & 255) / 255.0f;
 	}
-	Material m = { TEX_WHITE, MODE_MODULATE, PASS_BLEND, 0 };
+	Material m = { TEX_WHITE, MODE_MODULATE, PASS_BLEND, 0, 0 };
 	raster_tri(p, &m, false, false);
 }
 
@@ -214,54 +221,90 @@ static void shot(const char* out, const char* name)
 int main(int argc, char** argv)
 {
 	const char* out = argc > 1 ? argv[1] : "frames";
+	if (argc > 2 && strcmp(argv[2], "gallery") == 0) {
+		// Render every hair style, fringe and head shape for review.
+		game_init(&game, "", 3);
+		game.group = GROUP_STYLE;
+		game.tab = TAB_HAIR;
+		Look* l = &game.looks[0];
+		char p[256];
+		Input in;
+		memset(&in, 0, sizeof in);
+		for (int k = 0; k < BACK_STYLES + FRONT_STYLES + HEAD_SHAPES; k++) {
+			look_default(l, 0);
+			if (k < BACK_STYLES) { l->back = (uint8_t)k; l->front = FRONT_BACK; }
+			else if (k < BACK_STYLES + FRONT_STYLES) l->front = (uint8_t)(k - BACK_STYLES);
+			else { l->head = (uint8_t)(k - BACK_STYLES - FRONT_STYLES); l->ears = (uint8_t)((k % 3)); l->back = BACK_PONY; l->front = FRONT_CURTAIN; }
+			game.tab = getenv("GTAB") ? atoi(getenv("GTAB")) : (k < BACK_STYLES ? TAB_LOCKS : k < BACK_STYLES + FRONT_STYLES ? TAB_HAIR : TAB_FACE);
+			for (int f = 0; f < 120; f++) game_update(&game, &in, 1.0f / 60.0f);
+			game_render(&game, &top, &bot);
+			fb_new(400, 240, top.clear);
+			render3d(&top, 0);
+			snprintf(p, sizeof p, "%s/g%02d.ppm", out, k);
+			save_ppm(p);
+		}
+		return 0;
+	}
 	const char* dir = "/tmp/tt_save";
 	char cmd[300];
 	snprintf(cmd, sizeof cmd, "mkdir -p %s && rm -f %s/*", dir, dir);
 	if (system(cmd) != 0) return 1;
 	game_init(&game, dir, 7);
 	struct { float at; const char* name; } shots[] = {
-		{ 2.5f, "01_face" }, { 5.0f, "02_painted_face" }, { 7.0f, "03_tail" }, { 9.0f, "04_fin" },
-		{ 11.0f, "05_hair_tab" }, { 13.0f, "06_style" }, { 15.5f, "07_orbit_back" }, { 19.0f, "08_swim" },
-		{ 21.0f, "09_pearl" },
+		{ 2.5f, "01_face" }, { 5.0f, "02_painted_face" }, { 7.4f, "03_top_back" }, { 8.5f, "04_tail" },
+		{ 10.0f, "05_fins" }, { 10.45f, "05b_locks" }, { 12.0f, "06_hair" }, { 13.5f, "07_body" }, { 15.0f, "08_shine" },
+		{ 16.5f, "09_water" }, { 19.5f, "10_swim" }, { 21.5f, "11_pearl" }, { 22.6f, "12_pearl_hair" },
 	};
 	int si = 0, ns = sizeof(shots) / sizeof(shots[0]);
 	const float dt = 1.0f / 60.0f;
-	for (int fr = 0; fr < 60 * 22 && si < ns; fr++) {
+	double cpuMs = 0; int cpuFrames = 0;
+	for (int fr = 0; fr < 60 * 24 && si < ns; fr++) {
 		float t = fr * dt;
 		Input in;
 		memset(&in, 0, sizeof in);
 		#define AT(x) (fabsf(t - (x)) < dt * 0.5f)
-		// paint a heart-ish mark and a stroke on the cheek with mirror on (canvas at 12,48 scale 1.45)
-		if (t > 3.0f && t < 3.6f) {
-			float k = (t - 3.0f) / 0.6f;
-			in.touch = true; in.touchDown = AT(3.0f) || t < 3.0f + dt;
-			in.tx = (int)(12 + (30 + 8 * k) * 1.45f); in.ty = (int)(48 + (88 + 6 * sinf(k * 6)) * 1.45f);
-		}
-		if (AT(3.8f)) tap(&in, 210 + 26 * 2 + 10, 134 + 15 * 3 + 5); // pick violet
-		if (t > 4.0f && t < 4.5f) {
-			float k = (t - 4.0f) / 0.5f;
-			in.touch = true; in.touchDown = t < 4.0f + dt;
-			in.tx = (int)(12 + (34 + 10 * k) * 1.45f); in.ty = (int)(48 + (40 - 6 * k) * 1.45f);
-		}
-		if (AT(5.5f)) tap(&in, 4 + 63 + 20, 30);   // Tail tab
-		if (AT(7.5f)) tap(&in, 4 + 2 * 63 + 20, 30); // Fin tab
-		if (AT(9.5f)) tap(&in, 4 + 3 * 63 + 20, 30); // Hair tab
-		if (AT(9.7f)) tap(&in, 62 + 3 * 64 + 20, 86); // Braids texture
-		if (AT(11.5f)) tap(&in, 4 + 4 * 63 + 20, 30); // Style tab
-		if (AT(13.5f)) tap(&in, 4 + 3 * 63 + 20, 30); // back to Hair tab
-		if (t > 13.6f && t < 15.4f) in.stickX = 1.0f;  // orbit around
-		if (AT(16.0f)) in.down |= BTN_A;              // swim
-		if (t > 16.0f && t < 19.0f) { in.held |= BTN_A; in.stickX = t < 17.5f ? 0.6f : -0.2f; in.stickY = t < 17.0f ? -0.4f : 0.1f; }
-		if (AT(19.2f)) in.down |= BTN_B;
-		if (AT(19.4f)) in.down |= BTN_R;              // Pearl
-		if (AT(19.6f)) tap(&in, 4 + 0 * 63 + 20, 30);  // Face tab
+		#define STROKE(t0, t1, X0, Y0, X1, Y1) if (t > (t0) && t < (t1)) { float k_ = (t - (t0)) / ((t1) - (t0)); \
+			in.touch = true; in.touchDown = t < (t0) + dt; in.tx = (int)((X0) + ((X1) - (X0)) * k_); in.ty = (int)((Y0) + ((Y1) - (Y0)) * k_); }
+		STROKE(3.0f, 3.6f, 55, 175, 70, 182)            // cheek mark (mirrored)
+		if (AT(3.8f)) tap(&in, 264, 135);               // colour wheel
+		STROKE(4.0f, 4.5f, 60, 105, 75, 96)              // brow-ish stroke
+		if (AT(5.5f)) tap(&in, 97, 32);                  // Top tab
+		STROKE(6.0f, 6.6f, 125, 120, 158, 128)           // paint on the back of the outfit
+		if (AT(7.6f)) tap(&in, 160, 32);                 // Tail tab
+		if (AT(9.0f)) tap(&in, 222, 32);                 // Fins tab
+		if (AT(9.2f)) tap(&in, 263, 206);                // Design: next fin shape
+		if (AT(10.2f)) tap(&in, 285, 32);                // Locks tab
+		if (AT(10.5f)) tap(&in, 208, 12);                // Style group -> Hair
+		if (AT(10.8f)) tap(&in, 123, 87);                // Front: Blunt
+		if (AT(11.0f)) tap(&in, 179, 123);               // Locks: Curls
+		if (AT(12.5f)) tap(&in, 120, 32);                // Body tab
+		if (AT(12.7f)) tap(&in, 237, 52);                // Head: Elfin
+		if (AT(12.9f)) tap(&in, 150, 71);                // Ears: Elf
+		if (AT(14.0f)) tap(&in, 199, 32);                // Shine tab
+		if (AT(14.2f)) tap(&in, 105, 53);                // Tail target
+		if (AT(14.4f)) tap(&in, 105, 128);               // Finish: Metal
+		if (AT(15.5f)) tap(&in, 277, 32);                // Water tab
+		if (AT(15.7f)) tap(&in, 160, 221);               // Make a wave
+		if (AT(17.0f)) in.down |= BTN_A;                 // swim
+		if (t > 17.0f && t < 19.5f) { in.held |= BTN_A; in.stickX = t < 18.2f ? 0.6f : -0.2f; in.stickY = t < 18.0f ? -0.4f : 0.1f; }
+		if (AT(20.0f)) in.down |= BTN_B;
+		if (AT(20.2f)) in.down |= BTN_R;                 // Pearl
+		if (AT(20.4f)) tap(&in, 158, 12);                // Paint group -> Face
+		if (AT(22.0f)) tap(&in, 208, 12);                // Style group -> Hair
+		struct timespec t0, t1;
+		clock_gettime(CLOCK_MONOTONIC, &t0);
 		game_update(&game, &in, dt);
+		game_render(&game, &top, &bot);
+		clock_gettime(CLOCK_MONOTONIC, &t1);
+		cpuMs += (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+		cpuFrames++;
 		if (t >= shots[si].at) {
 			game_render(&game, &top, &bot);
 			shot(out, shots[si].name);
 			si++;
 		}
 	}
+	printf("game update+render: %.2f ms/frame on this PC\n", cpuMs / cpuFrames);
 	game_save(&game, true);
 	printf("save dir:\n");
 	snprintf(cmd, sizeof cmd, "ls -la %s", dir);
