@@ -1,0 +1,314 @@
+// main.c - Nintendo 3DS frontend: citro3d for the 3D top screen (stereoscopic),
+// citro2d for the touch-screen studio, texture uploads, input, software keyboard.
+#include <3ds.h>
+#include <citro3d.h>
+#include <citro2d.h>
+#include <string.h>
+#include <sys/stat.h>
+#include "vshader_shbin.h"
+#include "game.h"
+#include "tex.h"
+
+#define SAVE_DIR "sdmc:/3ds/TailTwins"
+#define MAX_IOD 0.07f
+
+#define DISPLAY_TRANSFER_FLAGS \
+	(GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) | \
+	 GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) | \
+	 GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))
+
+typedef struct { float pos[3]; float tc[2]; u8 clr[4]; } GpuVtx;
+
+static Game game;
+static Frame3D frame;
+static DrawList botList;
+static C2D_TextBuf textBuf;
+
+static DVLB_s* vshader;
+static shaderProgram_s program;
+static int uLoc_projView;
+static GpuVtx* vbo;
+
+static C3D_Tex gpuTex[TEX_COUNT];
+static bool gpuReady[TEX_COUNT];
+static uint32_t gpuVer[TEX_COUNT];
+static Tex3DS_SubTexture subTex[TEX_COUNT];
+static u32* swizzleBuf;
+
+// ------------------------------------------------------------------ textures
+
+static inline u32 morton(u32 x, u32 y)
+{
+	x = (x | (x << 2)) & 0x33; x = (x | (x << 1)) & 0x55;
+	y = (y | (y << 2)) & 0x33; y = (y | (y << 1)) & 0x55;
+	return x | (y << 1);
+}
+
+// Linear RGBA (top row first) -> PICA 8x8-tiled RGBA8. Memory starts at the
+// top row, which the GPU samples at t = 1, so vertex v is sent as 1 - v.
+static void upload_texture(int id)
+{
+	const Texture* t = &g_tex[id];
+	if (!gpuReady[id]) {
+		if (!C3D_TexInit(&gpuTex[id], t->w, t->h, GPU_RGBA8)) return;
+		C3D_TexSetFilter(&gpuTex[id], GPU_LINEAR, GPU_LINEAR);
+		GPU_TEXTURE_WRAP_PARAM wrap = t->clamp ? GPU_CLAMP_TO_EDGE : GPU_REPEAT;
+		C3D_TexSetWrap(&gpuTex[id], wrap, wrap);
+		Tex3DS_SubTexture st = { (u16)t->w, (u16)t->h, 0.0f, 1.0f, 1.0f, 0.0f };
+		subTex[id] = st;
+		gpuReady[id] = true;
+	}
+	int tilesX = t->w / 8;
+	for (int y = 0; y < t->h; y++)
+		for (int x = 0; x < t->w; x++) {
+			u32 off = ((u32)(y >> 3) * tilesX + (x >> 3)) * 64 + morton(x & 7, y & 7);
+			swizzleBuf[off] = __builtin_bswap32(t->px[y * t->w + x]);
+		}
+	C3D_TexUpload(&gpuTex[id], swizzleBuf);
+	gpuVer[id] = t->version;
+}
+
+static void sync_textures(void)
+{
+	for (int i = 0; i < TEX_COUNT; i++)
+		if (!gpuReady[i] || gpuVer[i] != g_tex[i].version) upload_texture(i);
+}
+
+// ------------------------------------------------------------------ 3D
+
+static void fill_vbo(void)
+{
+	GpuVtx* o = vbo;
+	for (int i = 0; i < frame.ntri; i++) {
+		const Tri3* t = &frame.tris[frame.order[i]];
+		for (int k = 0; k < 3; k++, o++) {
+			const Vtx* v = &t->v[k];
+			o->pos[0] = v->x; o->pos[1] = v->y; o->pos[2] = v->z;
+			o->tc[0] = v->u; o->tc[1] = 1.0f - v->v;
+			memcpy(o->clr, &v->c, 4);
+		}
+	}
+	GSPGPU_FlushDataCache(vbo, sizeof(GpuVtx) * 3 * frame.ntri);
+}
+
+static void setup_3d(void)
+{
+	C3D_BindProgram(&program);
+	C3D_AttrInfo* ai = C3D_GetAttrInfo();
+	AttrInfo_Init(ai);
+	AttrInfo_AddLoader(ai, 0, GPU_FLOAT, 3);         // v0 = position
+	AttrInfo_AddLoader(ai, 1, GPU_FLOAT, 2);         // v1 = texcoord
+	AttrInfo_AddLoader(ai, 2, GPU_UNSIGNED_BYTE, 4); // v2 = colour
+	C3D_BufInfo* bi = C3D_GetBufInfo();
+	BufInfo_Init(bi);
+	BufInfo_Add(bi, vbo, sizeof(GpuVtx), 3, 0x210);
+	C3D_CullFace(GPU_CULL_NONE);
+	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
+	for (int i = 2; i < 6; i++) C3D_TexEnvInit(C3D_GetTexEnv(i));
+}
+
+static void set_material(const Material* m)
+{
+	C3D_TexBind(0, &gpuTex[m->tex]);
+	C3D_TexEnv* e0 = C3D_GetTexEnv(0);
+	C3D_TexEnv* e1 = C3D_GetTexEnv(1);
+	C3D_TexEnvInit(e0);
+	C3D_TexEnvInit(e1);
+	if (m->mode == MODE_OVERLAY) {
+		// painted overlay: mix(base colour, texture, texture alpha), then lit
+		C3D_TexEnvSrc(e0, C3D_RGB, GPU_TEXTURE0, GPU_CONSTANT, GPU_TEXTURE0);
+		C3D_TexEnvOpRgb(e0, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
+		C3D_TexEnvFunc(e0, C3D_RGB, GPU_INTERPOLATE);
+		C3D_TexEnvSrc(e0, C3D_Alpha, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+		C3D_TexEnvFunc(e0, C3D_Alpha, GPU_REPLACE);
+		C3D_TexEnvColor(e0, m->base);
+		C3D_TexEnvSrc(e1, C3D_RGB, GPU_PREVIOUS, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+		C3D_TexEnvFunc(e1, C3D_RGB, GPU_MODULATE);
+		C3D_TexEnvSrc(e1, C3D_Alpha, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS);
+		C3D_TexEnvFunc(e1, C3D_Alpha, GPU_REPLACE);
+	} else {
+		C3D_TexEnvSrc(e0, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+		C3D_TexEnvFunc(e0, C3D_Both, GPU_MODULATE);
+	}
+	switch (m->pass) {
+	case PASS_CUTOUT:
+		C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_ALL);
+		C3D_AlphaTest(true, GPU_GREATER, 0x60);
+		break;
+	case PASS_BLEND:
+		C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_COLOR);
+		C3D_AlphaTest(false, GPU_ALWAYS, 0);
+		break;
+	default:
+		C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_ALL);
+		C3D_AlphaTest(false, GPU_ALWAYS, 0);
+		break;
+	}
+}
+
+static void draw_3d(C3D_RenderTarget* target, float iod)
+{
+	C3D_RenderTargetClear(target, C3D_CLEAR_ALL, __builtin_bswap32(frame.clear), 0);
+	C3D_FrameDrawOn(target);
+	setup_3d();
+	C3D_Mtx proj, view, pv;
+	Mtx_PerspStereoTilt(&proj, frame.cam.fovy, C3D_AspectRatioTop, 0.03f, 40.0f, iod, frame.cam.focus, false);
+	Mtx_LookAt(&view, FVec3_New(frame.cam.eye.x, frame.cam.eye.y, frame.cam.eye.z),
+	           FVec3_New(frame.cam.target.x, frame.cam.target.y, frame.cam.target.z), FVec3_New(0, 1, 0), false);
+	Mtx_Multiply(&pv, &proj, &view);
+	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uLoc_projView, &pv);
+	for (int i = 0; i < frame.nbatch; i++) {
+		const Batch* b = &frame.batches[i];
+		set_material(&frame.mats[b->mat]);
+		C3D_DrawArrays(GPU_TRIANGLES, b->first, b->count);
+	}
+}
+
+// ------------------------------------------------------------------ 2D
+
+static void draw_image(const ImgCmd* im)
+{
+	if (!gpuReady[im->tex]) return;
+	C2D_Image img = { &gpuTex[im->tex], &subTex[im->tex] };
+	C2D_DrawImageAt(img, im->x, im->y, 0.5f, NULL, im->w / g_tex[im->tex].w, im->h / g_tex[im->tex].h);
+}
+
+static void draw_2d(const DrawList* dl)
+{
+	for (int i = 0; i <= dl->ntri; i++) {
+		for (int k = 0; k < dl->nimg; k++)
+			if (dl->imgs[k].atTri == i) draw_image(&dl->imgs[k]);
+		if (i == dl->ntri) break;
+		const Tri* t = &dl->tris[i];
+		C2D_DrawTriangle(t->x[0], t->y[0], t->c[0], t->x[1], t->y[1], t->c[1], t->x[2], t->y[2], t->c[2], 0.5f);
+	}
+	for (int i = 0; i < dl->ntext; i++) {
+		const TextCmd* tc = &dl->texts[i];
+		C2D_Text text;
+		C2D_TextParse(&text, textBuf, tc->str);
+		C2D_TextOptimize(&text);
+		u32 flags = C2D_WithColor;
+		if ((tc->flags & 3) == TXT_CENTER) flags |= C2D_AlignCenter;
+		else if ((tc->flags & 3) == TXT_RIGHT) flags |= C2D_AlignRight;
+		float y = tc->y;
+		if (tc->flags & TXT_VCENTER) {
+			float w, h;
+			C2D_TextGetDimensions(&text, tc->scale, tc->scale, &w, &h);
+			y -= h * 0.5f;
+		}
+		C2D_DrawText(&text, flags, tc->x, y, 0.5f, tc->scale, tc->scale, tc->col);
+	}
+}
+
+// ------------------------------------------------------------------ input
+
+static void rename_twin(int twin)
+{
+	SwkbdState kb;
+	char buf[20];
+	swkbdInit(&kb, SWKBD_TYPE_NORMAL, 2, sizeof(buf) - 1);
+	swkbdSetHintText(&kb, "Princess name");
+	swkbdSetInitialText(&kb, game.looks[twin].name);
+	swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+	if (swkbdInputText(&kb, buf, sizeof(buf)) == SWKBD_BUTTON_CONFIRM) game_set_name(&game, twin, buf);
+}
+
+static Input read_input(void)
+{
+	Input in;
+	memset(&in, 0, sizeof(in));
+	u32 down = hidKeysDown(), held = hidKeysHeld();
+	static const struct { u32 key, btn; } MAP[] = {
+		{ KEY_A, BTN_A }, { KEY_B, BTN_B }, { KEY_X, BTN_X }, { KEY_Y, BTN_Y },
+		{ KEY_L, BTN_L }, { KEY_R, BTN_R }, { KEY_START, BTN_START }, { KEY_SELECT, BTN_SELECT },
+		{ KEY_DUP, BTN_UP }, { KEY_DDOWN, BTN_DOWN }, { KEY_DLEFT, BTN_LEFT }, { KEY_DRIGHT, BTN_RIGHT },
+	};
+	for (size_t i = 0; i < sizeof(MAP) / sizeof(MAP[0]); i++) {
+		if (down & MAP[i].key) in.down |= MAP[i].btn;
+		if (held & MAP[i].key) in.held |= MAP[i].btn;
+	}
+	circlePosition cp;
+	hidCircleRead(&cp);
+	float sx = cp.dx / 150.0f, sy = -cp.dy / 150.0f;
+	if (sx * sx + sy * sy > 0.012f) { in.stickX = clampf(sx, -1, 1); in.stickY = clampf(sy, -1, 1); }
+	if (held & KEY_TOUCH) {
+		touchPosition tp;
+		hidTouchRead(&tp);
+		in.touch = true;
+		in.touchDown = (down & KEY_TOUCH) != 0;
+		in.tx = tp.px;
+		in.ty = tp.py;
+	}
+	return in;
+}
+
+// ------------------------------------------------------------------ main
+
+int main(int argc, char** argv)
+{
+	osSetSpeedupEnable(true); // New 3DS: 804 MHz + L2 cache
+	gfxInitDefault();
+	gfxSet3D(true);
+	C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 2);
+	C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
+	C2D_Prepare();
+
+	C3D_RenderTarget* topL = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+	C3D_RenderTarget* topR = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+	C3D_RenderTargetSetOutput(topL, GFX_TOP, GFX_LEFT, DISPLAY_TRANSFER_FLAGS);
+	C3D_RenderTargetSetOutput(topR, GFX_TOP, GFX_RIGHT, DISPLAY_TRANSFER_FLAGS);
+	C3D_RenderTarget* bottom = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
+	textBuf = C2D_TextBufNew(4096);
+
+	vshader = DVLB_ParseFile((u32*)vshader_shbin, vshader_shbin_size);
+	shaderProgramInit(&program);
+	shaderProgramSetVsh(&program, &vshader->DVLE[0]);
+	uLoc_projView = shaderInstanceGetUniformLocation(program.vertexShader, "projView");
+	vbo = linearAlloc(sizeof(GpuVtx) * 3 * R3_MAX_TRIS);
+	swizzleBuf = linearAlloc(TAIL_W * TAIL_H * 4);
+
+	mkdir("sdmc:/3ds", 0777);
+	mkdir(SAVE_DIR, 0777);
+	game_init(&game, SAVE_DIR, (uint32_t)osGetTime());
+
+	while (aptMainLoop()) {
+		hidScanInput();
+		Input in = read_input();
+		if (in.down & BTN_START) break;
+
+		game_update(&game, &in, 1.0f / 60.0f);
+		if (game.renameRequest >= 0) {
+			int twin = game.renameRequest;
+			game.renameRequest = -1;
+			rename_twin(twin);
+		}
+		game_render(&game, &frame, &botList); // CPU work while the GPU finishes last frame
+
+		float iod = osGet3DSliderState() * MAX_IOD;
+		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		sync_textures();
+		fill_vbo();
+		draw_3d(topL, -iod);
+		if (iod > 0.0f) draw_3d(topR, iod);
+
+		C2D_Prepare();
+		C2D_TextBufClear(textBuf);
+		C2D_TargetClear(bottom, C2D_Color32(6, 21, 40, 255));
+		C2D_SceneBegin(bottom);
+		draw_2d(&botList);
+		C3D_FrameEnd(0);
+	}
+
+	game_save(&game, false);
+	C2D_TextBufDelete(textBuf);
+	linearFree(vbo);
+	linearFree(swizzleBuf);
+	shaderProgramFree(&program);
+	DVLB_Free(vshader);
+	for (int i = 0; i < TEX_COUNT; i++)
+		if (gpuReady[i]) C3D_TexDelete(&gpuTex[i]);
+	C2D_Fini();
+	C3D_Fini();
+	gfxExit();
+	return 0;
+}

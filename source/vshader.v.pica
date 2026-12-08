@@ -1,0 +1,40 @@
+; Tail Twins vertex shader.
+; Vertices arrive in world space with lighting already baked into their colour
+; (done on the CPU), so the GPU only projects them and passes the rest through.
+
+; Uniforms
+.fvec projView[4]
+
+; Constants
+.constf consts(0.0, 1.0, 0.00392156862745, 0.0)
+.alias  ones   consts.yyyy
+.alias  clrdiv consts.zzzz
+
+; Outputs
+.out outpos position
+.out outtc0 texcoord0
+.out outclr color
+
+; Inputs
+.alias inpos v0
+.alias intex v1
+.alias inclr v2
+
+.proc main
+	; r0 = vec4(inpos, 1.0)
+	mov r0.xyz, inpos
+	mov r0.w,   ones
+
+	; outpos = projView * r0
+	dp4 outpos.x, projView[0], r0
+	dp4 outpos.y, projView[1], r0
+	dp4 outpos.z, projView[2], r0
+	dp4 outpos.w, projView[3], r0
+
+	mov outtc0, intex
+
+	; colour bytes 0..255 -> 0..1
+	mul outclr, clrdiv, inclr
+
+	end
+.end
