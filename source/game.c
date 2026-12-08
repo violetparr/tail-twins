@@ -1,4 +1,5 @@
-// game.c - studio & swim modes, camera, and the touch-screen painting studio.
+// game.c - studio & swim modes, camera, and the touch-screen studio:
+// five paint canvases, a colour wheel, hair/body/finish/water settings.
 #include "game.h"
 #include "tex.h"
 #include <stdio.h>
@@ -8,19 +9,20 @@
 #define G_A    "\xEE\x80\x80"
 #define G_B    "\xEE\x80\x81"
 #define G_X    "\xEE\x80\x82"
-#define G_L    "\xEE\x80\x84"
-#define G_R    "\xEE\x80\x85"
 #define G_CPAD "\xEE\x81\xB7"
-#define G_DPAD "\xEE\x80\x86"
 
-static const V3 STUDIO_POS = { 0.0f, 0.15f, 0.0f };
-static const char* const PART_NAMES[3] = { "face", "tail", "fin" };
+static const V3 STUDIO_POS = { 0.0f, 0.38f, 0.0f };
+static const char* const PART_FILES[PARTS] = { "face", "top", "tail", "fins", "locks" };
+static const char* const TAB_NAMES[TAB_COUNT] = { "Face", "Top", "Tail", "Fins", "Locks", "Hair", "Body", "Shine", "Water" };
 
 static const Col UI_ACCENT = HEXC(0x6FE3E8);
 static const Col UI_TEXT = HEXC(0xEAF8FF);
 static const Col UI_DIM = HEXC(0x9CC4D8);
 static const Col UI_DARK = HEXC(0x10243E);
 static const Col UI_PINK = HEXC(0xF6A8D0);
+
+enum { SL_WHEEL = 100, SL_VALUE, SL_SIZE, SL_OPAC, SL_LEN, SL_VOL, SL_WILD, SL_SHINE, SL_TLEN, SL_TWID, SL_FIN,
+       SL_RIPPLE, SL_FLUTTER, SL_FLOAT, SL_HSOFT, SL_FSOFT, SL_SWAY };
 
 static void toast(Game* g, const char* msg)
 {
@@ -29,28 +31,38 @@ static void toast(Game* g, const char* msg)
 	g->toastT = 1.8f;
 }
 
-static Col part_base(const Game* g, int twin, int part)
+static int tab_part(int tab) { return tab <= TAB_LOCKS ? tab : -1; }
+
+static Col part_base(const Look* l, int part)
 {
-	const Look* l = &g->looks[twin];
-	return part == PART_FACE ? PAL_SKIN[l->skin] : part == PART_TAIL ? PAL_TAIL[l->tailBase] : PAL_TAIL[l->finBase];
+	switch (part) {
+	case PART_FACE: case PART_TOP: return l->skin;
+	case PART_TAIL: return l->tail;
+	default: return 0;
+	}
 }
 
 static void apply_template(Game* g, int twin, int part)
 {
 	Look* l = &g->looks[twin];
 	Canvas* c = &g->canvas[twin][part];
-	Texture* t = &g_tex[c->tex];
-	Col acc = PAL_TAIL[l->tailAccent];
-	if (part == PART_FACE) tpl_face(t->px, l->faceTpl);
-	else if (part == PART_TAIL) tpl_tail(t->px, l->tailTpl, acc);
-	else tpl_fin(t->px, l->finTpl, col_lerp(PAL_TAIL[l->finBase], acc, 0.6f));
+	Col a = 0, b = 0;
+	switch (part) {
+	case PART_TOP: a = l->top; b = l->scales; break;
+	case PART_TAIL: a = l->scales; b = l->tail; break;
+	case PART_FIN: a = l->fins; b = l->scales; break;
+	case PART_LOCK: a = l->hairColor; b = l->hairTip; break;
+	default: break;
+	}
+	tpl_apply(part, g_tex[c->tex].px, l->tpl[part], a, b);
 	tex_touch(c->tex);
 	c->dirty = true;
+	l->painted &= (uint8_t)~(1u << part);
 }
 
 static void canvas_path(const Game* g, int twin, int part, char* out, size_t n)
 {
-	snprintf(out, n, "%s/twin%d_%s.raw", g->saveDir, twin, PART_NAMES[part]);
+	snprintf(out, n, "%s/twin%d_%s.raw", g->saveDir, twin, PART_FILES[part]);
 }
 
 void game_init(Game* g, const char* saveDir, uint32_t seed)
@@ -60,6 +72,9 @@ void game_init(Game* g, const char* saveDir, uint32_t seed)
 	g->activeSlider = -1;
 	g->renameRequest = -1;
 	g->camZoom = 1.0f;
+	g->group = GROUP_PAINT;
+	g->tab = TAB_FACE;
+	g->shineTarget = CT_TAIL;
 	strncpy(g->saveDir, saveDir ? saveDir : "", sizeof(g->saveDir) - 1);
 	tex_init_all();
 	look_default(&g->looks[0], 0);
@@ -70,21 +85,27 @@ void game_init(Game* g, const char* saveDir, uint32_t seed)
 		looks_load(path, g->looks);
 	}
 	for (int t = 0; t < 2; t++) {
-		int ids[3] = { TEX_FACE(t), TEX_TAIL(t), TEX_FIN(t) };
-		for (int p = 0; p < 3; p++) {
-			canvas_init(&g->canvas[t][p], ids[p]);
-			Texture* tx = &g_tex[ids[p]];
+		for (int p = 0; p < PARTS; p++) {
+			int id = TEX_PART(t, p);
+			canvas_init(&g->canvas[t][p], id, p);
 			canvas_path(g, t, p, path, sizeof(path));
-			if (!g->saveDir[0] || !pixels_load(path, tx->px, tx->w * tx->h)) apply_template(g, t, p);
+			if (!g->saveDir[0] || !pixels_load(path, g_tex[id].px, g_tex[id].w * g_tex[id].h)) {
+				uint8_t painted = g->looks[t].painted;
+				apply_template(g, t, p);
+				g->looks[t].painted = painted & (uint8_t)~(1u << p);
+			}
 			g->canvas[t][p].dirty = false;
-			tex_touch(ids[p]);
+			tex_touch(id);
 		}
 		mermaid_init(&g->twins[t], &g->looks[t], t, STUDIO_POS);
 	}
 	g->brush.tool = TOOL_PEN;
-	g->brush.color = PAL_PAINT[5];
+	g->brush.color = HEXC(0xF070A8);
 	g->brush.mirror = true;
 	g->brushSize = 30;
+	g->brushOpacity = 100;
+	static const Col REC[6] = { HEXC(0x1A1420), HEXC(0xFFFFFF), HEXC(0xF070A8), HEXC(0x40D0E0), HEXC(0xF0C840), HEXC(0x8A4AD8) };
+	memcpy(g->recent, REC, sizeof(REC));
 	world_init(g);
 }
 
@@ -98,7 +119,7 @@ void game_save(Game* g, bool force)
 		g->looksDirty = false;
 	}
 	for (int t = 0; t < 2; t++)
-		for (int p = 0; p < 3; p++) {
+		for (int p = 0; p < PARTS; p++) {
 			Canvas* c = &g->canvas[t][p];
 			if (!c->dirty && !force) continue;
 			Texture* tx = &g_tex[c->tex];
@@ -116,8 +137,8 @@ void game_set_name(Game* g, int twin, const char* name)
 	g->looksDirty = true;
 }
 
-// ------------------------------------------------------------------ touch UI
-// Immediate-mode: the same code handles input (dl == NULL) and drawing (in == NULL).
+// ------------------------------------------------------------------ immediate-mode UI
+// The same code handles input (dl == NULL) and drawing (in == NULL).
 
 typedef struct { Game* g; DrawList* dl; const Input* in; bool changed; } UI;
 
@@ -136,51 +157,33 @@ static bool ui_button(UI* ui, float x, float y, float w, float h, const char* la
 		} else {
 			dl_roundrect(ui->dl, x, y, w, h, 5, col_alpha(HEXC(0xFFFFFF), 0.11f));
 		}
-		dl_text(ui->dl, x + w * 0.5f, y + h * 0.5f, 0.4f, selected ? UI_DARK : UI_TEXT, TXT_CENTER | TXT_VCENTER, label);
+		float sc = h < 17 ? 0.36f : 0.4f;
+		dl_text(ui->dl, x + w * 0.5f, y + h * 0.5f, sc, selected ? UI_DARK : UI_TEXT, TXT_CENTER | TXT_VCENTER, label);
 	}
 	return ui->in && ui->in->touchDown && hit(ui->in, x, y, w, h);
 }
 
-static void ui_label(UI* ui, float y, float h, const char* s)
+static void ui_label(UI* ui, float x, float y, float h, const char* s)
 {
-	if (ui->dl) dl_text(ui->dl, 8, y + h * 0.5f, 0.4f, UI_DIM, TXT_LEFT | TXT_VCENTER, s);
+	if (ui->dl) dl_text(ui->dl, x, y + h * 0.5f, 0.36f, UI_DIM, TXT_LEFT | TXT_VCENTER, s);
 }
 
-static void ui_choice(UI* ui, float y, float h, const char* label, const char* const* names, int n, uint8_t* v)
+// grid of mutually exclusive choices
+static void ui_grid(UI* ui, float x, float y, float w, float h, int cols, const char* const* names, int n, uint8_t* v)
 {
-	const float x0 = 62, w = 254, gap = 3;
-	float bw = (w - gap * (n - 1)) / n;
-	ui_label(ui, y, h, label);
-	for (int i = 0; i < n; i++)
-		if (ui_button(ui, x0 + i * (bw + gap), y, bw, h, names[i], *v == i) && *v != i) { *v = (uint8_t)i; ui->changed = true; }
-}
-
-static void ui_swatches(UI* ui, float x0, float y, float w, float h, const Col* pal, int n, int cols, uint8_t* v, Col* outCol)
-{
+	const float gap = 2;
 	int rows = (n + cols - 1) / cols;
-	float sw = w / cols, sh = h / rows;
-	if (ui->in && ui->in->touch && hit(ui->in, x0, y, w, h)) {
-		int i = (int)((ui->in->tx - x0) / sw) + cols * (int)((ui->in->ty - y) / sh);
-		if (i >= 0 && i < n) {
-			if (v && *v != i) { *v = (uint8_t)i; ui->changed = true; }
-			if (outCol) *outCol = pal[i];
-		}
-	}
-	if (!ui->dl) return;
+	float bw = (w - gap * (cols - 1)) / cols, bh = (h - gap * (rows - 1)) / rows;
 	for (int i = 0; i < n; i++) {
-		float x = x0 + (i % cols) * sw, yy = y + (i / cols) * sh;
-		bool s = v ? *v == i : (outCol && *outCol == pal[i]);
-		if (s) dl_roundrect(ui->dl, x, yy, sw, sh, 4, HEXC(0xFFFFFF));
-		dl_roundrect(ui->dl, x + 1.5f, yy + 1.5f, sw - 3, sh - 3, 3, pal[i]);
-		dl_rect(ui->dl, x + 2.5f, yy + 2.5f, sw - 5, (sh - 5) * 0.4f, col_alpha(HEXC(0xFFFFFF), 0.3f),
-		        col_alpha(HEXC(0xFFFFFF), 0.3f), col_alpha(HEXC(0xFFFFFF), 0), col_alpha(HEXC(0xFFFFFF), 0));
+		float bx = x + (i % cols) * (bw + gap), by = y + (i / cols) * (bh + gap);
+		if (ui_button(ui, bx, by, bw, bh, names[i], *v == i) && *v != i) { *v = (uint8_t)i; ui->changed = true; }
 	}
 }
 
 static void ui_slider(UI* ui, int id, float x0, float y, float w, float h, uint8_t* v)
 {
 	if (ui->in) {
-		if (ui->in->touchDown && hit(ui->in, x0 - 8, y - 2, w + 16, h + 4)) ui->g->activeSlider = id;
+		if (ui->in->touchDown && hit(ui->in, x0 - 6, y - 3, w + 12, h + 6)) ui->g->activeSlider = id;
 		if (ui->in->touch && ui->g->activeSlider == id) {
 			int nv = (int)((ui->in->tx - x0) / w * 100.0f + 0.5f);
 			nv = nv < 0 ? 0 : (nv > 100 ? 100 : nv);
@@ -189,77 +192,206 @@ static void ui_slider(UI* ui, int id, float x0, float y, float w, float h, uint8
 	}
 	if (!ui->dl) return;
 	float cy = y + h * 0.5f, f = *v / 100.0f;
-	dl_roundrect(ui->dl, x0, cy - 3, w, 6, 3, col_alpha(HEXC(0xFFFFFF), 0.15f));
-	dl_roundrect(ui->dl, x0, cy - 3, w * f + 3, 6, 3, UI_ACCENT);
-	dl_circle(ui->dl, v2(x0 + w * f, cy), 6, HEXC(0xFFFFFF), HEXC(0xD8F4F8), 14);
+	dl_roundrect(ui->dl, x0, cy - 2.5f, w, 5, 2.5f, col_alpha(HEXC(0xFFFFFF), 0.15f));
+	dl_roundrect(ui->dl, x0, cy - 2.5f, w * f + 2.5f, 5, 2.5f, UI_ACCENT);
+	dl_circle(ui->dl, v2(x0 + w * f, cy), 5.5f, HEXC(0xFFFFFF), HEXC(0xD8F4F8), 14);
 }
 
-// --- canvas placement on the touch screen
+static void ui_swatch_row(UI* ui, float x, float y, float w, float h, const Col* cols, int n, int perRow, Col* target)
+{
+	int rows = (n + perRow - 1) / perRow;
+	float sw = w / perRow, sh = h / rows;
+	for (int i = 0; i < n; i++) {
+		float sx = x + (i % perRow) * sw, sy = y + (i / perRow) * sh;
+		if (ui->in && ui->in->touchDown && hit(ui->in, sx, sy, sw, sh)) { *target = cols[i] | 0xFF000000u; ui->changed = true; }
+		if (ui->dl) {
+			bool s = (*target | 0xFF000000u) == (cols[i] | 0xFF000000u);
+			if (s) dl_roundrect(ui->dl, sx, sy, sw, sh, 3, HEXC(0xFFFFFF));
+			dl_roundrect(ui->dl, sx + 1.5f, sy + 1.5f, sw - 3, sh - 3, 2.5f, cols[i] | 0xFF000000u);
+		}
+	}
+}
+
+typedef struct { float cx, cy, r, vx, vy, vw, vh, sx, sy, sw, sh; } Picker;
+
+// Colour wheel (hue around, saturation outward) plus a brightness bar.
+static bool ui_picker(UI* ui, const Picker* P, Col* target)
+{
+	Game* g = ui->g;
+	bool changed = false;
+	bool editing = g->pickFor == target && (g->activeSlider == SL_WHEEL || g->activeSlider == SL_VALUE);
+	if (!editing) {
+		float h, s, v;
+		col_to_hsv(*target, &h, &s, &v);
+		if (g->pickFor != target || s > 0.02f) g->pickH = h;
+		if (g->pickFor != target || v > 0.02f) g->pickS = s;
+		g->pickV = v;
+		g->pickFor = target;
+	}
+	if (ui->in) {
+		const Input* in = ui->in;
+		float dx = in->tx - P->cx, dy = in->ty - P->cy;
+		float d = sqrtf(dx * dx + dy * dy);
+		if (in->touchDown && d <= P->r + 4) { g->activeSlider = SL_WHEEL; g->pickFor = target; }
+		if (in->touchDown && hit(in, P->vx - 4, P->vy - 3, P->vw + 8, P->vh + 6)) { g->activeSlider = SL_VALUE; g->pickFor = target; }
+		if (in->touch && g->pickFor == target && g->activeSlider == SL_WHEEL) {
+			float h = atan2f(dy, dx) / TAU_F;
+			g->pickH = h < 0 ? h + 1 : h;
+			g->pickS = clampf(d / P->r, 0, 1);
+			if (g->pickV < 0.08f) g->pickV = 1.0f; // picking a hue on a black colour: light it up
+			changed = true;
+		}
+		if (in->touch && g->pickFor == target && g->activeSlider == SL_VALUE) {
+			g->pickV = clampf(1.0f - (in->ty - P->vy) / P->vh, 0, 1);
+			changed = true;
+		}
+		if (changed) { *target = col_hsv(g->pickH, g->pickS, g->pickV, 1.0f); ui->changed = true; }
+	}
+	if (ui->dl) {
+		DrawList* dl = ui->dl;
+		const int SEG = 36;
+		Col mid = col_hsv(0, 0, g->pickV, 1);
+		dl_circle(dl, v2(P->cx, P->cy), P->r + 2, HEXC(0x0A1A30), HEXC(0x0A1A30), 24);
+		for (int i = 0; i < SEG; i++) {
+			float a0 = TAU_F * i / SEG, a1 = TAU_F * (i + 1) / SEG;
+			dl_tri(dl, v2(P->cx, P->cy), mid, v2(P->cx + cosf(a0) * P->r, P->cy + sinf(a0) * P->r), col_hsv((float)i / SEG, 1, g->pickV, 1),
+			       v2(P->cx + cosf(a1) * P->r, P->cy + sinf(a1) * P->r), col_hsv((float)(i + 1) / SEG, 1, g->pickV, 1));
+		}
+		V2 mk = v2(P->cx + cosf(g->pickH * TAU_F) * g->pickS * P->r, P->cy + sinf(g->pickH * TAU_F) * g->pickS * P->r);
+		dl_ring(dl, mk, 3.5f, 5.5f, HEXC(0xFFFFFF), HEXC(0xFFFFFF), 12);
+		dl_ring(dl, mk, 5.5f, 6.5f, HEXC(0x000000), HEXC(0x000000), 12);
+		Col top = col_hsv(g->pickH, g->pickS, 1, 1);
+		dl_roundrect(dl, P->vx - 1.5f, P->vy - 1.5f, P->vw + 3, P->vh + 3, 3, HEXC(0x0A1A30));
+		dl_rect(dl, P->vx, P->vy, P->vw, P->vh, top, top, HEXC(0x000000), HEXC(0x000000));
+		float vy = P->vy + (1 - g->pickV) * P->vh;
+		dl_rect_solid(dl, P->vx - 2, vy - 1.5f, P->vw + 4, 3, HEXC(0xFFFFFF));
+		if (P->sw > 0) {
+			dl_roundrect(dl, P->sx, P->sy, P->sw, P->sh, 4, HEXC(0xFFFFFF));
+			dl_roundrect(dl, P->sx + 2, P->sy + 2, P->sw - 4, P->sh - 4, 3, *target | 0xFF000000u);
+		}
+	}
+	return changed;
+}
+
+// ------------------------------------------------------------------ paint tabs
+
 typedef struct { float x0, y0, sc; int w, h; } CanvasView;
 
 static CanvasView canvas_view(int part)
 {
 	CanvasView v;
-	Texture* t = &g_tex[part == PART_FACE ? TEX_FACE0 : part == PART_TAIL ? TEX_TAIL0 : TEX_FIN0];
-	v.w = t->w; v.h = t->h;
-	v.sc = part == PART_TAIL ? 0.73f : 1.45f;
+	v.w = PART_W[part]; v.h = PART_H[part];
+	v.sc = (part == PART_FACE || part == PART_FIN) ? 1.45f : 0.74f;
 	v.x0 = 4 + (202 - v.w * v.sc) * 0.5f;
-	v.y0 = 48;
+	v.y0 = 46;
 	return v;
 }
 
-static void draw_canvas_guides(UI* ui, int part, const CanvasView* v, Col base, bool after)
+static void canvas_backdrop(UI* ui, int part, const CanvasView* v, Col base)
 {
 	DrawList* dl = ui->dl;
 	const Look* l = &ui->g->looks[ui->g->sel];
 	float W = v->w * v->sc, H = v->h * v->sc;
-	Col dark = col_alpha(HEXC(0x061528), 0.72f), line = col_alpha(HEXC(0xFFFFFF), 0.45f);
+	if (part == PART_FACE) { dl_rect_solid(dl, v->x0, v->y0, W, H, base); return; }
+	if (part == PART_FIN || part == PART_LOCK) { // checkerboard = transparent
+		for (int y = 0; y < 12; y++)
+			for (int x = 0; x < 12; x++)
+				if ((x + y) & 1) dl_rect_solid(dl, v->x0 + x * W / 12, v->y0 + y * H / 12, W / 12, H / 12, col_alpha(HEXC(0xFFFFFF), 0.06f));
+		return;
+	}
+	if (part == PART_TAIL) {
+		for (int i = 0; i < 24; i++) {
+			float v0 = i / 24.0f, v1 = (i + 1) / 24.0f, w0, w1, d;
+			tail_profile(v0, &w0, &d);
+			tail_profile(v1, &w1, &d);
+			float h0 = w0 / (2 * TAIL_TEX_HALFW) * W, h1 = w1 / (2 * TAIL_TEX_HALFW) * W, cx = v->x0 + W * 0.5f;
+			dl_quad(dl, v2(cx - h0, v->y0 + v0 * H), base, v2(cx + h0, v->y0 + v0 * H), base,
+			        v2(cx + h1, v->y0 + v1 * H), base, v2(cx - h1, v->y0 + v1 * H), base);
+		}
+		return;
+	}
+	// outfit: front and back silhouettes
+	for (int half = 0; half < 2; half++) {
+		float hx = v->x0 + half * W * 0.5f, hwid = W * 0.5f;
+		for (int i = 0; i < 30; i++) {
+			float y0 = TOP_H_M * (1 - i / 30.0f), y1 = TOP_H_M * (1 - (i + 1) / 30.0f);
+			float w0 = torso_halfwidth(l->figure, y0) / TOP_W_M * hwid, w1 = torso_halfwidth(l->figure, y1) / TOP_W_M * hwid;
+			float py0 = v->y0 + i / 30.0f * H, py1 = v->y0 + (i + 1) / 30.0f * H, cx = hx + hwid * 0.5f;
+			dl_quad(dl, v2(cx - w0, py0), base, v2(cx + w0, py0), base, v2(cx + w1, py1), base, v2(cx - w1, py1), base);
+		}
+	}
+}
+
+static void canvas_guides(UI* ui, int part, const CanvasView* v)
+{
+	DrawList* dl = ui->dl;
+	const Game* g = ui->g;
+	const Look* l = &g->looks[g->sel];
+	float W = v->w * v->sc, H = v->h * v->sc;
+	Col line = col_alpha(HEXC(0xFFFFFF), 0.4f), axis = col_alpha(UI_ACCENT, 0.35f);
 	if (part == PART_FACE) {
-		if (!after) { dl_rect_solid(dl, v->x0, v->y0, W, H, base); return; }
-		// head outline as seen from the front (jaw narrows toward the chin)
 		V2 prev = { 0, 0 };
-		for (int i = 0; i <= 40; i++) {
-			float a = TAU_F * i / 40;
-			float s = sinf(a);
-			float jaw = s > 0.26f ? 1.0f - 0.45f * powf((asinf(s) - 0.26f) / 1.31f, 1.2f) : 1.0f;
-			V2 p = v2(v->x0 + W * (0.5f + 0.5f * cosf(a) * jaw), v->y0 + H * (0.5f + 0.5f * s));
+		for (int i = 0; i <= 48; i++) {
+			float u, vv;
+			head_outline_uv(l->head, TAU_F * i / 48, &u, &vv);
+			V2 p = v2(v->x0 + u * W, v->y0 + vv * H);
 			if (i > 0) dl_line(dl, prev, p, 1, line, line);
 			prev = p;
 		}
-		float hl = v->y0 + H * (0.5f - 0.5f * sinf(48 * PI_F / 180));
-		dl_line(dl, v2(v->x0 + W * 0.2f, hl), v2(v->x0 + W * 0.8f, hl), 1, col_alpha(UI_PINK, 0.5f), col_alpha(UI_PINK, 0.5f));
 	} else if (part == PART_TAIL) {
-		const int N = 24;
-		for (int i = 0; i < N; i++) {
-			float v0 = (float)i / N, v1 = (float)(i + 1) / N, w0, w1, d;
+		for (int i = 0; i < 24; i++) {
+			float v0 = i / 24.0f, v1 = (i + 1) / 24.0f, w0, w1, d;
 			tail_profile(v0, &w0, &d);
 			tail_profile(v1, &w1, &d);
-			float h0 = w0 / (2 * TAIL_TEX_HALFW) * W, h1 = w1 / (2 * TAIL_TEX_HALFW) * W;
-			float cx = v->x0 + W * 0.5f, y0 = v->y0 + v0 * H, y1 = v->y0 + v1 * H;
-			if (!after) {
-				dl_quad(dl, v2(cx - h0, y0), base, v2(cx + h0, y0), base, v2(cx + h1, y1), base, v2(cx - h1, y1), base);
-			} else {
-				dl_quad(dl, v2(v->x0, y0), dark, v2(cx - h0, y0), dark, v2(cx - h1, y1), dark, v2(v->x0, y1), dark);
-				dl_quad(dl, v2(cx + h0, y0), dark, v2(v->x0 + W, y0), dark, v2(v->x0 + W, y1), dark, v2(cx + h1, y1), dark);
-				dl_line(dl, v2(cx - h0, y0), v2(cx - h1, y1), 1, line, line);
-				dl_line(dl, v2(cx + h0, y0), v2(cx + h1, y1), 1, line, line);
-			}
+			float h0 = w0 / (2 * TAIL_TEX_HALFW) * W, h1 = w1 / (2 * TAIL_TEX_HALFW) * W, cx = v->x0 + W * 0.5f;
+			Col dark = col_alpha(HEXC(0x061528), 0.7f);
+			dl_quad(dl, v2(v->x0, v->y0 + v0 * H), dark, v2(cx - h0, v->y0 + v0 * H), dark, v2(cx - h1, v->y0 + v1 * H), dark, v2(v->x0, v->y0 + v1 * H), dark);
+			dl_quad(dl, v2(cx + h0, v->y0 + v0 * H), dark, v2(v->x0 + W, v->y0 + v0 * H), dark, v2(v->x0 + W, v->y0 + v1 * H), dark, v2(cx + h1, v->y0 + v1 * H), dark);
 		}
-	} else {
-		float ang[MAX_RAYS], len[MAX_RAYS];
-		uint8_t lobe[MAX_RAYS];
-		int n = fin_layout(l->finShape, ang, len, lobe);
-		V2 root = v2(v->x0 + W * 0.5f, v->y0);
-		for (int r = 0; r + 1 < n; r++) {
-			if (lobe[r] != lobe[r + 1]) continue;
-			V2 a = v2(v->x0 + W * (0.5f + 0.5f * sinf(ang[r]) * len[r] / 1.6f), v->y0 + H * cosf(ang[r]) * len[r] / 1.6f);
-			V2 b = v2(v->x0 + W * (0.5f + 0.5f * sinf(ang[r + 1]) * len[r + 1] / 1.6f), v->y0 + H * cosf(ang[r + 1]) * len[r + 1] / 1.6f);
-			if (!after) dl_tri(dl, root, base, a, base, b, base);
-			else { dl_line(dl, a, b, 1, line, line); dl_line(dl, root, a, 1, col_alpha(line, 0.2f), col_alpha(line, 0.2f)); }
+	} else if (part == PART_TOP) {
+		dl_line(dl, v2(v->x0 + W * 0.5f, v->y0), v2(v->x0 + W * 0.5f, v->y0 + H), 1.5f, line, line);
+		dl_text(dl, v->x0 + W * 0.25f, v->y0 + 8, 0.34f, col_alpha(UI_TEXT, 0.7f), TXT_CENTER | TXT_VCENTER, "Front");
+		dl_text(dl, v->x0 + W * 0.75f, v->y0 + 8, 0.34f, col_alpha(UI_TEXT, 0.7f), TXT_CENTER | TXT_VCENTER, "Back");
+	} else if (part == PART_FIN) {
+		dl_circle(dl, v2(v->x0 + W * 0.5f, v->y0 + 2), 4, UI_PINK, col_alpha(UI_PINK, 0.3f), 12);
+		dl_text(dl, v->x0 + W * 0.5f + 8, v->y0 + 8, 0.32f, col_alpha(UI_PINK, 0.9f), TXT_LEFT | TXT_VCENTER, "tail tip");
+	} else if (part == PART_LOCK) {
+		V2 pl = { 0, 0 }, pr = { 0, 0 };
+		for (int i = 0; i <= 20; i++) {
+			float u = i / 20.0f;
+			float hw = 0.5f * (0.5f + 0.5f * smoothstepf(0, 0.14f, u)) * (1.0f - 0.4f * powf(u, 1.6f));
+			V2 a = v2(v->x0 + W * (0.5f - hw), v->y0 + u * H), b = v2(v->x0 + W * (0.5f + hw), v->y0 + u * H);
+			if (i > 0) { dl_line(dl, pl, a, 1, line, line); dl_line(dl, pr, b, 1, line, line); }
+			pl = a; pr = b;
 		}
 	}
-	if (after && ui->g->brush.mirror)
-		dl_line(dl, v2(v->x0 + W * 0.5f, v->y0), v2(v->x0 + W * 0.5f, v->y0 + H), 1, col_alpha(UI_ACCENT, 0.35f), col_alpha(UI_ACCENT, 0.35f));
+	if (g->brush.mirror) {
+		if (part == PART_TOP) {
+			dl_line(dl, v2(v->x0 + W * 0.25f, v->y0 + 14), v2(v->x0 + W * 0.25f, v->y0 + H), 1, axis, axis);
+			dl_line(dl, v2(v->x0 + W * 0.75f, v->y0 + 14), v2(v->x0 + W * 0.75f, v->y0 + H), 1, axis, axis);
+		} else {
+			dl_line(dl, v2(v->x0 + W * 0.5f, v->y0 + (part == PART_FIN ? 14 : 0)), v2(v->x0 + W * 0.5f, v->y0 + H), 1, axis, axis);
+		}
+	}
+}
+
+static void mark_painted(Game* g, int part)
+{
+	g->looks[g->sel].painted |= (uint8_t)(1u << part);
+	if (part == PART_LOCK && g->looks[g->sel].design != DESIGN_PAINTED) {
+		g->looks[g->sel].design = DESIGN_PAINTED;
+		toast(g, "Locks now use your drawing");
+	}
+	g->looksDirty = true;
+}
+
+static void push_recent(Game* g, Col c)
+{
+	c |= 0xFF000000u;
+	int k = 5;
+	for (int i = 0; i < 6; i++) if (g->recent[i] == c) { k = i; break; }
+	for (int i = k; i > 0; i--) g->recent[i] = g->recent[i - 1];
+	g->recent[0] = c;
 }
 
 static void ui_paint(UI* ui, int part)
@@ -268,17 +400,24 @@ static void ui_paint(UI* ui, int part)
 	Look* l = &g->looks[g->sel];
 	Canvas* c = &g->canvas[g->sel][part];
 	CanvasView v = canvas_view(part);
-	Col base = part_base(g, g->sel, part);
+	Col base = part_base(l, part);
 	float W = v.w * v.sc, H = v.h * v.sc;
-	g->brush.size = 0.8f + g->brushSize / 100.0f * 9.0f;
+	g->brush.size = 0.8f + g->brushSize / 100.0f * 9.0f * (v.w > 128 ? 1.5f : 1.0f);
+	g->brush.opacity = 0.08f + g->brushOpacity / 100.0f * 0.92f;
 
-	// --- canvas input
 	if (ui->in) {
 		const Input* in = ui->in;
 		float tx = (in->tx - v.x0) / v.sc, ty = (in->ty - v.y0) / v.sc;
 		if (in->touchDown && hit(in, v.x0, v.y0, W, H)) {
 			g->painting = true;
-			if (canvas_press(c, &g->brush, tx, ty, base)) toast(g, "Picked colour");
+			if (part == PART_TOP) g->paintBack = tx >= v.w * 0.5f;
+			if (canvas_press(c, &g->brush, tx, ty, base)) {
+				toast(g, "Picked colour");
+				push_recent(g, g->brush.color);
+			} else {
+				mark_painted(g, part);
+				if (g->brush.tool != TOOL_ERASE) push_recent(g, g->brush.color);
+			}
 		} else if (in->touch && g->painting) {
 			canvas_drag(c, &g->brush, tx, ty);
 		}
@@ -286,81 +425,167 @@ static void ui_paint(UI* ui, int part)
 		if (in->touch) { g->cursorX = in->tx; g->cursorY = in->ty; }
 	}
 
-	// --- canvas drawing
 	if (ui->dl) {
 		DrawList* dl = ui->dl;
-		dl_rect_solid(dl, 4, 46, 202, 192, col_alpha(HEXC(0x000000), 0.25f));
-		draw_canvas_guides(ui, part, &v, base, false);
+		dl_rect_solid(dl, 4, 44, 202, 194, col_alpha(HEXC(0x000000), 0.25f));
+		canvas_backdrop(ui, part, &v, base);
 		dl_image(dl, c->tex, v.x0, v.y0, W, H);
-		draw_canvas_guides(ui, part, &v, base, true);
+		canvas_guides(ui, part, &v);
 		if (g->painting && g->brush.tool != TOOL_FILL) {
 			float r = g->brush.size * v.sc;
 			dl_ring(dl, v2((float)g->cursorX, (float)g->cursorY), r, r + 1.2f, col_alpha(HEXC(0xFFFFFF), 0.8f), col_alpha(HEXC(0xFFFFFF), 0.8f), 16);
 		}
 	}
 
-	// --- tools
-	static const char* const TOOL_NAMES[TOOL_COUNT] = { "Pen", "Air", "Fill", "Erase", "Pick" };
+	static const char* const TOOLS[TOOL_COUNT] = { "Pen", "Air", "Fill", "Erase", "Pick" };
 	for (int i = 0; i < TOOL_COUNT; i++) {
-		float x = 210 + (i % 2) * 54, y = 48 + (i / 2) * 21;
-		if (ui_button(ui, x, y, 52, 18, TOOL_NAMES[i], g->brush.tool == i)) g->brush.tool = i;
+		float x = 210 + (i % 3) * 36, y = 44 + (i / 3) * 18;
+		if (ui_button(ui, x, y, 34, 16, TOOLS[i], g->brush.tool == i)) g->brush.tool = i;
 	}
-	if (ui_button(ui, 264, 90, 52, 18, "Mirror", g->brush.mirror)) g->brush.mirror = !g->brush.mirror;
-	if (ui->dl) dl_text(ui->dl, 210, 121, 0.36f, UI_DIM, TXT_LEFT | TXT_VCENTER, "Size");
-	ui_slider(ui, 10, 240, 113, 74, 16, &g->brushSize);
-	ui_swatches(ui, 210, 134, 106, 60, PAL_PAINT, NUM_PAINT_COLS, 4, NULL, &g->brush.color);
-	if (ui->dl) {
-		dl_roundrect(ui->dl, 210, 197, 26, 18, 4, HEXC(0xFFFFFF));
-		dl_roundrect(ui->dl, 212, 199, 22, 14, 3, g->brush.color);
-	}
-	if (ui_button(ui, 240, 197, 76, 18, G_X " Undo", false)) { canvas_undo(c); toast(g, "Undo"); }
-	if (ui_button(ui, 210, 219, 52, 18, "Design", false)) {
+	if (ui_button(ui, 282, 62, 34, 16, "Mirror", g->brush.mirror)) g->brush.mirror = !g->brush.mirror;
+	ui_label(ui, 210, 81, 12, "Size");
+	ui_slider(ui, SL_SIZE, 238, 81, 76, 12, &g->brushSize);
+	ui_label(ui, 210, 96, 12, "Opac.");
+	ui_slider(ui, SL_OPAC, 238, 96, 76, 12, &g->brushOpacity);
+	Picker P = { 244, 145, 31, 281, 113, 11, 63, 297, 113, 19, 30 };
+	ui_picker(ui, &P, &g->brush.color);
+	ui_swatch_row(ui, 210, 180, 106, 14, g->recent, 6, 6, &g->brush.color);
+	if (ui_button(ui, 210, 198, 34, 17, "Undo", false) || (ui->in && (ui->in->down & BTN_X))) { canvas_undo(c); toast(g, "Undo"); }
+	if (ui_button(ui, 246, 198, 34, 17, "Design", false)) {
 		canvas_snapshot(c);
-		char msg[40];
-		if (part == PART_FACE) { l->faceTpl = (uint8_t)((l->faceTpl + 1) % FACE_TPLS); snprintf(msg, sizeof msg, "Face: %s", FACE_TPL_NAMES[l->faceTpl]); }
-		else if (part == PART_TAIL) { l->tailTpl = (uint8_t)((l->tailTpl + 1) % TAIL_TPLS); snprintf(msg, sizeof msg, "Tail: %s", TAIL_TPL_NAMES[l->tailTpl]); }
-		else { l->finTpl = (uint8_t)((l->finTpl + 1) % FIN_TPLS); snprintf(msg, sizeof msg, "Fin: %s", FIN_TPL_NAMES[l->finTpl]); }
+		l->tpl[part] = (uint8_t)((l->tpl[part] + 1) % TPL_COUNT[part]);
 		apply_template(g, g->sel, part);
+		if (part == PART_LOCK && l->tpl[part] < 4) l->design = DESIGN_PAINTED;
 		g->looksDirty = true;
-		toast(g, msg);
 	}
-	if (ui_button(ui, 264, 219, 52, 18, "Clear", false)) { canvas_clear(c); toast(g, "Cleared (" G_X " to undo)"); }
-	if (ui->in && (ui->in->down & BTN_X)) { canvas_undo(c); toast(g, "Undo"); }
+	if (ui_button(ui, 282, 198, 34, 17, "Clear", false)) { canvas_clear(c); mark_painted(g, part); toast(g, "Cleared - " G_X " undoes"); }
+	if (ui->dl) {
+		char s[40];
+		snprintf(s, sizeof s, "%s design: %s", part == PART_FIN ? "Fin" : part == PART_TOP ? "Top" : TAB_NAMES[part],
+		         TPL_NAMES[part][l->tpl[part] % TPL_COUNT[part]]);
+		dl_text(ui->dl, 263, 226, 0.34f, UI_DIM, TXT_CENTER | TXT_VCENTER, s);
+	}
 }
+
+// ------------------------------------------------------------------ style tabs
+
+static const Picker STYLE_PICKER = { 250, 86, 37, 292, 49, 10, 74, 305, 49, 11, 74 };
+
+static void request_regen(Game* g, int partsMask) { g->regen |= (uint8_t)partsMask; }
 
 static void ui_hair(UI* ui)
 {
-	Look* l = &ui->g->looks[ui->g->sel];
-	ui_choice(ui, 50, 20, "Style", HAIR_STYLE_NAMES, HAIR_STYLES, &l->hairStyle);
-	ui_choice(ui, 76, 20, "Texture", HAIR_DESIGN_NAMES, HAIR_DESIGNS, &l->hairDesign);
-	ui_label(ui, 102, 22, "Colour");
-	ui_swatches(ui, 62, 102, 254, 22, PAL_HAIR, NUM_HAIR_COLS, 16, &l->hairColor, NULL);
-	ui_label(ui, 128, 22, "Tips");
-	ui_swatches(ui, 62, 128, 254, 22, PAL_HAIR, NUM_HAIR_COLS, 16, &l->hairTip, NULL);
-	ui_label(ui, 156, 20, "Length");
-	ui_slider(ui, 1, 70, 156, 240, 20, &l->hairLen);
-	ui_label(ui, 182, 20, "Float");
-	ui_slider(ui, 2, 70, 182, 240, 20, &l->hairFloat);
-	if (ui->dl) dl_text(ui->dl, 160, 222, 0.36f, UI_DIM, TXT_CENTER | TXT_VCENTER, "Each lock is a flat textured hair card");
+	Game* g = ui->g;
+	Look* l = &g->looks[g->sel];
+	ui_label(ui, 8, 44, 32, "Back");
+	ui_grid(ui, 40, 44, 166, 32, 3, BACK_NAMES, BACK_STYLES, &l->back);
+	ui_label(ui, 8, 80, 32, "Front");
+	ui_grid(ui, 40, 80, 166, 32, 3, FRONT_NAMES, FRONT_STYLES, &l->front);
+	ui_label(ui, 8, 116, 32, "Locks");
+	ui_grid(ui, 40, 116, 166, 32, 3, DESIGN_NAMES, HAIR_DESIGNS, &l->design);
+	const char* labels[4] = { "Length", "Volume", "Wild", "Shine" };
+	uint8_t* vals[4] = { &l->hairLen, &l->hairVolume, &l->hairWild, &l->hairShine };
+	for (int i = 0; i < 4; i++) {
+		ui_label(ui, 8, 153 + i * 16, 12, labels[i]);
+		ui_slider(ui, SL_LEN + i, 54, 153 + i * 16, 150, 12, vals[i]);
+	}
+	static const char* const TGT[2] = { "Roots", "Tips" };
+	uint8_t t = (uint8_t)g->hairTarget;
+	ui_grid(ui, 8, 219, 198, 17, 2, TGT, 2, &t);
+	g->hairTarget = t;
+	Col* target = g->hairTarget ? &l->hairTip : &l->hairColor;
+	if (ui_picker(ui, &STYLE_PICKER, target)) request_regen(g, 1 << PART_LOCK);
+	Col before = *target;
+	ui_swatch_row(ui, 210, 130, 106, 30, PRESET_HAIR, NUM_PRESETS, 6, target);
+	if (*target != before) request_regen(g, 1 << PART_LOCK);
+	if (ui->dl) dl_text(ui->dl, 263, 174, 0.33f, UI_DIM, TXT_CENTER | TXT_VCENTER, "Paint your own locks");
+	if (ui->dl) dl_text(ui->dl, 263, 186, 0.33f, UI_DIM, TXT_CENTER | TXT_VCENTER, "on the Locks tab");
 }
 
-static void ui_style(UI* ui)
+static void ui_body(UI* ui)
 {
 	Look* l = &ui->g->looks[ui->g->sel];
-	ui_label(ui, 48, 20, "Skin");
-	ui_swatches(ui, 62, 48, 254, 20, PAL_SKIN, NUM_SKIN_COLS, 8, &l->skin, NULL);
-	ui_label(ui, 72, 20, "Tail");
-	ui_swatches(ui, 62, 72, 254, 20, PAL_TAIL, NUM_TAIL_COLS, 16, &l->tailBase, NULL);
-	ui_label(ui, 96, 20, "Accent");
-	ui_swatches(ui, 62, 96, 254, 20, PAL_TAIL, NUM_TAIL_COLS, 16, &l->tailAccent, NULL);
-	ui_label(ui, 120, 20, "Fin");
-	ui_swatches(ui, 62, 120, 254, 20, PAL_TAIL, NUM_TAIL_COLS, 16, &l->finBase, NULL);
-	ui_choice(ui, 144, 20, "Fin shape", FIN_SHAPE_NAMES, FIN_SHAPES, &l->finShape);
-	ui_label(ui, 168, 20, "Fin size");
-	ui_slider(ui, 3, 70, 168, 240, 20, &l->finSize);
-	ui_choice(ui, 192, 20, "Crown", CROWN_NAMES, CROWN_STYLES, &l->crown);
-	ui_label(ui, 216, 20, "Metal");
-	ui_swatches(ui, 62, 216, 254, 20, PAL_METAL, NUM_METAL_COLS, 6, &l->crownMetal, NULL);
+	static const char* const ONOFF[2] = { "Off", "On" };
+	ui_label(ui, 8, 44, 17, "Head");
+	ui_grid(ui, 52, 44, 264, 17, 5, HEAD_NAMES, HEAD_SHAPES, &l->head);
+	ui_label(ui, 8, 63, 17, "Ears");
+	ui_grid(ui, 52, 63, 264, 17, 4, EAR_NAMES, EAR_TYPES, &l->ears);
+	ui_label(ui, 8, 82, 17, "Figure");
+	ui_grid(ui, 52, 82, 264, 17, 3, FIGURE_NAMES, FIGURES, &l->figure);
+	ui_label(ui, 8, 101, 17, "Shells");
+	ui_grid(ui, 52, 101, 100, 17, 2, ONOFF, 2, &l->shells);
+	ui_label(ui, 160, 101, 17, "Frills");
+	ui_grid(ui, 196, 101, 120, 17, 3, FRILL_NAMES, FRILL_TYPES, &l->frills);
+	ui_label(ui, 8, 120, 17, "Crown");
+	ui_grid(ui, 52, 120, 264, 17, 4, CROWN_NAMES, CROWN_STYLES, &l->crown);
+	const char* labels[3] = { "Tail length", "Tail width", "Fin size" };
+	uint8_t* vals[3] = { &l->tailLen, &l->tailWidth, &l->finSize };
+	for (int i = 0; i < 3; i++) {
+		ui_label(ui, 8, 144 + i * 20, 14, labels[i]);
+		ui_slider(ui, SL_TLEN + i, 82, 144 + i * 20, 228, 14, vals[i]);
+	}
+	if (ui->dl) {
+		dl_text(ui->dl, 160, 212, 0.34f, UI_DIM, TXT_CENTER | TXT_VCENTER, "Draw any fin shape you like on the Fins tab");
+		dl_text(ui->dl, 160, 226, 0.34f, UI_DIM, TXT_CENTER | TXT_VCENTER, "and her outfit on the Top tab");
+	}
+}
+
+static void ui_shine(UI* ui)
+{
+	Game* g = ui->g;
+	Look* l = &g->looks[g->sel];
+	static const char* const TGT[COLOUR_TARGETS] = { "Skin", "Tail", "Scales", "Top", "Fins", "Crown" };
+	Col* cols[COLOUR_TARGETS] = { &l->skin, &l->tail, &l->scales, &l->top, &l->fins, &l->crownCol };
+	static const int SLOT[COLOUR_TARGETS] = { FT_SKIN, FT_TAIL, FT_TAIL, FT_TOP, FT_FINS, FT_CROWN };
+	for (int i = 0; i < COLOUR_TARGETS; i++) {
+		float x = 4 + (i % 3) * 68, y = 44 + (i / 3) * 20;
+		if (ui_button(ui, x, y, 66, 18, "", g->shineTarget == i)) g->shineTarget = i;
+		if (ui->dl) {
+			dl_circle(ui->dl, v2(x + 10, y + 9), 5, col_lerp(*cols[i], HEXC(0xFFFFFF), 0.25f), *cols[i] | 0xFF000000u, 12);
+			dl_text(ui->dl, x + 38, y + 9, 0.38f, g->shineTarget == i ? UI_DARK : UI_TEXT, TXT_CENTER | TXT_VCENTER, TGT[i]);
+		}
+	}
+	int slot = SLOT[g->shineTarget];
+	ui_label(ui, 8, 88, 12, "Finish");
+	uint8_t fin = l->finish[slot];
+	ui_grid(ui, 4, 102, 202, 34, 3, FINISH_NAMES, FINISHES, &fin);
+	if (fin != l->finish[slot]) { l->finish[slot] = fin; ui->changed = true; }
+	if (ui->dl) {
+		static const char* const DESC[FINISHES] = { "Soft and chalky, no shine", "A gentle silky sheen",
+		                                            "Wet-look highlights", "Rainbow shimmer as she turns",
+		                                            "Polished, mirror-like", "Twinkling sparkles" };
+		dl_text(ui->dl, 105, 148, 0.35f, UI_DIM, TXT_CENTER | TXT_VCENTER, DESC[fin]);
+		dl_text(ui->dl, 105, 172, 0.33f, col_alpha(UI_PINK, 0.9f), TXT_CENTER | TXT_VCENTER, "Scales colour tints the starting");
+		dl_text(ui->dl, 105, 184, 0.33f, col_alpha(UI_PINK, 0.9f), TXT_CENTER | TXT_VCENTER, "designs of the tail, fins and top");
+	}
+	Col* target = cols[g->shineTarget];
+	Col before = *target;
+	const Col* pre = g->shineTarget == CT_SKIN ? PRESET_SKIN : g->shineTarget == CT_CROWN ? PRESET_METAL : PRESET_SEA;
+	ui_picker(ui, &STYLE_PICKER, target);
+	ui_swatch_row(ui, 210, 130, 106, 30, pre, NUM_PRESETS, 6, target);
+	if (*target != before) {
+		if (g->shineTarget == CT_TOP) request_regen(g, 1 << PART_TOP);
+		if (g->shineTarget == CT_FINS) request_regen(g, 1 << PART_FIN);
+		if (g->shineTarget == CT_SCALES) request_regen(g, (1 << PART_TAIL) | (1 << PART_FIN) | (1 << PART_TOP));
+		if (g->shineTarget == CT_TAIL) request_regen(g, 1 << PART_TAIL);
+	}
+}
+
+static void ui_water(UI* ui)
+{
+	Game* g = ui->g;
+	Look* l = &g->looks[g->sel];
+	const char* labels[6] = { "Ripple", "Flutter", "Float", "Hair flow", "Fin flow", "Sway" };
+	const char* hints[6] = { "how much the water moves her", "fluttery fins and hair ends", "hair drifts upward",
+	                         "stiff ... silky soft hair", "stiff ... floaty fins", "idle tail motion" };
+	uint8_t* vals[6] = { &l->ripple, &l->flutter, &l->hairFloat, &l->hairSoft, &l->finSoft, &l->sway };
+	for (int i = 0; i < 6; i++) {
+		float y = 48 + i * 26;
+		ui_label(ui, 8, y, 14, labels[i]);
+		ui_slider(ui, SL_RIPPLE + i, 74, y, 236, 14, vals[i]);
+		if (ui->dl) dl_text(ui->dl, 74, y + 18, 0.3f, col_alpha(UI_DIM, 0.8f), TXT_LEFT | TXT_VCENTER, hints[i]);
+	}
+	if (ui_button(ui, 100, 210, 120, 22, "Make a wave", g->wave > 0.05f)) g->wave = 1.0f;
 }
 
 static void ui_run(Game* g, DrawList* dl, const Input* in)
@@ -372,20 +597,26 @@ static void ui_run(Game* g, DrawList* dl, const Input* in)
 	}
 	// twin pills (tap the selected one to rename her)
 	for (int i = 0; i < 2; i++) {
-		float x = 4 + i * 82, y = 3, w = 78, h = 19;
+		float x = 4 + i * 64, y = 3, w = 62, h = 18;
 		bool s = g->sel == i;
 		if (dl) {
 			dl_roundrect(dl, x, y, w, h, 9, s ? HEXC(0xF6F0FF) : col_alpha(HEXC(0xFFFFFF), 0.1f));
-			Col tc = PAL_TAIL[g->looks[i].tailBase];
-			dl_circle(dl, v2(x + 10, y + h * 0.5f), 5, col_lerp(tc, HEXC(0xFFFFFF), 0.3f), tc, 12);
-			dl_text(dl, x + w * 0.5f + 5, y + h * 0.5f, 0.42f, s ? HEXC(0x2A2350) : UI_DIM, TXT_CENTER | TXT_VCENTER, g->looks[i].name);
+			Col tc = g->looks[i].tail;
+			dl_circle(dl, v2(x + 9, y + h * 0.5f), 4.5f, col_lerp(tc, HEXC(0xFFFFFF), 0.3f), tc, 12);
+			dl_text(dl, x + w * 0.5f + 5, y + h * 0.5f, 0.4f, s ? HEXC(0x2A2350) : UI_DIM, TXT_CENTER | TXT_VCENTER, g->looks[i].name);
 		}
 		if (in && in->touchDown && hit(in, x, y, w, h)) {
 			if (s) g->renameRequest = i;
 			else { g->sel = i; g->painting = false; }
 		}
 	}
-	if (ui_button(&ui, 236, 3, 80, 19, g->swimMode ? G_B " Studio" : G_A " Swim", g->swimMode)) g->swimMode = !g->swimMode;
+	if (ui_button(&ui, 134, 3, 48, 18, "Paint", g->group == GROUP_PAINT) && g->group != GROUP_PAINT) {
+		g->group = GROUP_PAINT; g->tab = TAB_FACE; g->camYaw = 0;
+	}
+	if (ui_button(&ui, 184, 3, 48, 18, "Style", g->group == GROUP_STYLE) && g->group != GROUP_STYLE) {
+		g->group = GROUP_STYLE; g->tab = TAB_HAIR; g->camYaw = 0;
+	}
+	if (ui_button(&ui, 236, 3, 80, 18, g->swimMode ? G_B " Studio" : G_A " Swim", g->swimMode)) g->swimMode = !g->swimMode;
 
 	if (g->swimMode) {
 		if (dl) {
@@ -394,31 +625,38 @@ static void ui_run(Game* g, DrawList* dl, const Input* in)
 			dl_text(dl, 160, 98, 0.45f, UI_DIM, TXT_CENTER | TXT_VCENTER, G_CPAD " steer and dive");
 			dl_text(dl, 160, 120, 0.45f, UI_DIM, TXT_CENTER | TXT_VCENTER, "Hold " G_A " to swim");
 			dl_text(dl, 160, 142, 0.45f, UI_DIM, TXT_CENTER | TXT_VCENTER, G_B " back to the studio");
-			dl_text(dl, 160, 184, 0.38f, col_alpha(UI_PINK, 0.9f), TXT_CENTER | TXT_VCENTER, "The open ocean is coming in the next build");
+			dl_text(dl, 160, 184, 0.38f, col_alpha(UI_PINK, 0.9f), TXT_CENTER | TXT_VCENTER, "The open ocean is coming next");
 		}
 		return;
 	}
 
-	static const char* const TABS[TAB_COUNT] = { "Face", "Tail", "Fin", "Hair", "Style" };
-	for (int i = 0; i < TAB_COUNT; i++)
-		if (ui_button(&ui, 4 + i * 63, 25, 60, 18, TABS[i], g->tab == i) && g->tab != i) {
-			g->tab = i;
+	int first = g->group == GROUP_PAINT ? TAB_FACE : TAB_HAIR;
+	int count = g->group == GROUP_PAINT ? 5 : 4;
+	float tw = (312.0f - 2 * (count - 1)) / count;
+	for (int i = 0; i < count; i++)
+		if (ui_button(&ui, 4 + i * (tw + 2), 24, tw, 17, TAB_NAMES[first + i], g->tab == first + i) && g->tab != first + i) {
+			g->tab = first + i;
 			g->painting = false;
 			g->camYaw = 0;
+			g->paintBack = false;
 		}
 
-	switch (g->tab) {
-	case TAB_FACE: ui_paint(&ui, PART_FACE); break;
-	case TAB_TAIL: ui_paint(&ui, PART_TAIL); break;
-	case TAB_FIN: ui_paint(&ui, PART_FIN); break;
-	case TAB_HAIR: ui_hair(&ui); break;
-	default: ui_style(&ui); break;
-	}
+	int part = tab_part(g->tab);
+	if (part >= 0) ui_paint(&ui, part);
+	else if (g->tab == TAB_HAIR) ui_hair(&ui);
+	else if (g->tab == TAB_BODY) ui_body(&ui);
+	else if (g->tab == TAB_SHINE) ui_shine(&ui);
+	else ui_water(&ui);
 
 	if (dl && g->toastT > 0) {
 		float a = clampf(g->toastT * 2, 0, 1);
-		dl_roundrect(dl, 40, 52, 130, 18, 9, col_alpha(HEXC(0x061528), 0.8f * a));
-		dl_text(dl, 105, 61, 0.4f, col_alpha(UI_ACCENT, a), TXT_CENTER | TXT_VCENTER, g->toast);
+		dl_roundrect(dl, 30, 50, 150, 18, 9, col_alpha(HEXC(0x061528), 0.85f * a));
+		dl_text(dl, 105, 59, 0.38f, col_alpha(UI_ACCENT, a), TXT_CENTER | TXT_VCENTER, g->toast);
+	}
+	if (dl && g->showFps) {
+		char s[16];
+		snprintf(s, sizeof s, "%.0f fps", g->fps);
+		dl_text(dl, 316, 236, 0.32f, UI_PINK, TXT_RIGHT | TXT_VCENTER, s);
 	}
 	if (in && ui.changed) g->looksDirty = true;
 }
@@ -432,26 +670,34 @@ static void update_camera(Game* g, const Input* in, float dt)
 	if (g->swimMode) {
 		V3 H = v3(sinf(m->yaw), 0, cosf(m->yaw));
 		focus = v3madd(m->pos, H, 0.5f);
-		eyeT = v3add(v3madd(m->pos, H, -2.1f), v3(0, 0.6f, 0));
+		eyeT = v3add(v3madd(m->pos, H, -2.2f), v3(0, 0.65f, 0));
 	} else {
-		float dist;
+		float dist, yawT = 0;
+		float S = 0.26f + g->looks[g->sel].finSize / 100.0f * 0.34f;
 		switch (g->tab) {
 		case TAB_FACE: focus = m->headC; dist = 0.42f; break;
-		case TAB_TAIL: focus = mermaid_tail_point(m, 0.5f); dist = 1.85f; break;
-		case TAB_FIN: focus = v3madd(mermaid_tail_point(m, 1.0f), m->body.y, -m->finBase * 0.45f); dist = 1.0f; break;
-		case TAB_HAIR: focus = v3madd(m->headC, m->body.y, -0.15f); dist = 1.0f; break;
-		default: focus = v3madd(m->pos, m->body.y, -0.1f); dist = 2.6f; break;
+		case TAB_TOP: focus = mermaid_local(m, v3(0, 0.36f, 0)); dist = 0.8f; yawT = g->paintBack ? PI_F : 0; break;
+		case TAB_TAIL: focus = mermaid_tail_point(m, 0.5f); dist = 1.9f; break;
+		case TAB_FINS: focus = v3madd(m->tipP, m->tipB.y, S * 0.45f); dist = 0.6f + S * 1.4f; break;
+		case TAB_LOCKS: focus = v3madd(m->headC, m->body.y, -0.18f); dist = 1.0f; yawT = 2.5f; break;
+		case TAB_HAIR: focus = v3madd(m->headC, m->body.y, -0.12f); dist = 0.95f; yawT = 0.5f; break;
+		case TAB_BODY: focus = v3madd(m->pos, m->body.y, -0.2f); dist = 2.8f; yawT = 0.25f; break;
+		case TAB_SHINE: focus = v3madd(m->pos, m->body.y, -0.1f); dist = 2.3f; yawT = -0.3f; break;
+		default: focus = v3madd(m->pos, m->body.y, -0.25f); dist = 2.9f; yawT = 0.6f; break;
 		}
 		if (in->held & BTN_UP) g->camZoom -= dt * 0.8f;
 		if (in->held & BTN_DOWN) g->camZoom += dt * 0.8f;
 		g->camZoom = clampf(g->camZoom, 0.55f, 1.8f);
 		dist *= g->camZoom;
+		float dyaw = yawT - g->tabYaw;
+		while (dyaw > PI_F) dyaw -= TAU_F;
+		while (dyaw < -PI_F) dyaw += TAU_F;
+		g->tabYaw += dyaw * (1 - expf(-4.0f * dt));
 		g->camYaw += in->stickX * 1.8f * dt;
 		g->camPitch = clampf(g->camPitch - in->stickY * 1.3f * dt, -0.8f, 1.0f);
-		float py = g->camPitch + 0.06f;
-		eyeT = v3add(focus, v3mul(v3(sinf(g->camYaw) * cosf(py), sinf(py), cosf(g->camYaw) * cosf(py)), dist));
+		float yaw = g->tabYaw + g->camYaw, py = g->camPitch + 0.06f;
+		eyeT = v3add(focus, v3mul(v3(sinf(yaw) * cosf(py), sinf(py), cosf(yaw) * cosf(py)), dist));
 	}
-	// stay inside the grotto
 	float r = sqrtf(eyeT.x * eyeT.x + eyeT.z * eyeT.z);
 	if (r > 5.0f) { eyeT.x *= 5.0f / r; eyeT.z *= 5.0f / r; }
 	if (eyeT.y < -1.3f) eyeT.y = -1.3f;
@@ -466,27 +712,37 @@ void game_update(Game* g, const Input* in, float dt)
 	g->time += dt;
 	if (in->down & BTN_L) { g->sel = 0; g->painting = false; }
 	if (in->down & BTN_R) { g->sel = 1; g->painting = false; }
+	if (in->down & BTN_SELECT) g->showFps = !g->showFps;
 	if (!g->swimMode && (in->down & BTN_A)) g->swimMode = true;
 	else if (g->swimMode && (in->down & BTN_B)) g->swimMode = false;
 	if (!in->touch) g->activeSlider = -1;
 
 	ui_run(g, NULL, in);
 
+	// redraw starting designs in new colours once the stylus lifts
+	if (g->regen && !in->touch) {
+		Look* l = &g->looks[g->sel];
+		for (int p = 0; p < PARTS; p++)
+			if ((g->regen & (1u << p)) && !(l->painted & (1u << p))) apply_template(g, g->sel, p);
+		g->regen = 0;
+	}
+
 	Mermaid* m = &g->twins[g->sel];
 	float thrust = g->swimMode && (in->held & BTN_A) ? 1.0f : 0.0f;
 	float sy = g->swimMode ? in->stickX : 0, sp = g->swimMode ? -in->stickY : 0;
-	mermaid_update(m, sy, sp, thrust, g->swimMode, STUDIO_POS, dt, g->time);
+	if (g->wave > 0) g->wave = fmaxf(0, g->wave - dt * 0.7f);
+	m->partTarget = g->group == GROUP_PAINT && g->tab == TAB_TOP && g->paintBack ? 1.0f : 0.0f;
+	mermaid_update(m, sy, sp, thrust, g->swimMode, STUDIO_POS, dt, g->time, g->wave * 1.2f);
 	if (thrust > 0 && (rng_next(&g->rng) & 7) == 0) world_bubbles(g, mermaid_tail_point(m, 1.0f), 1, 0.1f);
 	update_camera(g, in, dt);
 	world_update(g, dt);
 
 	if (g->toastT > 0) g->toastT -= dt;
-	// save a little while after the last edit, never mid-stroke
 	g->idleT = in->touch ? 0 : g->idleT + dt;
 	if (g->idleT > 2.5f) {
 		bool any = g->looksDirty;
 		for (int t = 0; t < 2; t++)
-			for (int p = 0; p < 3; p++) any |= g->canvas[t][p].dirty;
+			for (int p = 0; p < PARTS; p++) any |= g->canvas[t][p].dirty;
 		if (any) game_save(g, false);
 	}
 }

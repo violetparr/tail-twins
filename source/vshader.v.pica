@@ -13,12 +13,14 @@
 ; Outputs
 .out outpos position
 .out outtc0 texcoord0
+.out outtc1 texcoord1
 .out outclr color
 
 ; Inputs
 .alias inpos v0
 .alias intex v1
-.alias inclr v2
+.alias intex1 v2
+.alias inclr v3
 
 .proc main
 	; r0 = vec4(inpos, 1.0)
@@ -32,6 +34,7 @@
 	dp4 outpos.w, projView[3], r0
 
 	mov outtc0, intex
+	mov outtc1, intex1
 
 	; colour bytes 0..255 -> 0..1
 	mul outclr, clrdiv, inclr

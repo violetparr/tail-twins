@@ -19,8 +19,9 @@ typedef struct {
 	uint32_t down, held;    // BTN_ flags
 } Input;
 
-enum { TAB_FACE, TAB_TAIL, TAB_FIN, TAB_HAIR, TAB_STYLE, TAB_COUNT };
-enum { PART_FACE, PART_TAIL, PART_FIN };
+enum { GROUP_PAINT, GROUP_STYLE };
+enum { TAB_FACE, TAB_TOP, TAB_TAIL, TAB_FINS, TAB_LOCKS, TAB_HAIR, TAB_BODY, TAB_SHINE, TAB_WATER, TAB_COUNT };
+enum { CT_SKIN, CT_TAIL, CT_SCALES, CT_TOP, CT_FINS, CT_CROWN, COLOUR_TARGETS };
 
 #define MAX_BUBBLES 64
 #define MAX_MOTES 36
@@ -31,19 +32,27 @@ typedef struct { V3 p; float r, vy, wob; } Bubble;
 typedef struct {
 	Look looks[2];
 	Mermaid twins[2];
-	int sel, tab;
+	int sel, group, tab;
 	float time;
 	uint32_t rng;
 	bool swimMode;
 
-	Canvas canvas[2][3];
+	Canvas canvas[2][PARTS];
 	Brush brush;
-	uint8_t brushSize;     // slider 0-100
-	bool painting;
+	uint8_t brushSize, brushOpacity; // sliders 0-100
+	bool painting, paintBack;
 	int cursorX, cursorY;
+	Col recent[6];
+
+	// colour wheel state
+	float pickH, pickS, pickV;
+	const Col* pickFor;
+	int hairTarget;   // 0 roots, 1 tips
+	int shineTarget;  // CT_*
+	uint8_t regen;    // parts whose starting design should be redrawn in new colours
 
 	// camera
-	float camYaw, camPitch, camZoom;
+	float camYaw, camPitch, camZoom, tabYaw;
 	V3 camTarget, camEye;
 	bool camInit;
 
@@ -53,6 +62,7 @@ typedef struct {
 	float bubbleT;
 	Chain kelp[NUM_KELP];
 	V3 motes[MAX_MOTES];
+	float wave;
 
 	int activeSlider;
 	int renameRequest;     // twin index the frontend should rename, or -1
@@ -61,6 +71,8 @@ typedef struct {
 	float idleT;
 	char toast[40];
 	float toastT;
+	bool showFps;
+	float fps;
 } Game;
 
 void game_init(Game* g, const char* saveDir, uint32_t seed);

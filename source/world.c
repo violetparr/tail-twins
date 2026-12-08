@@ -13,6 +13,7 @@ void world_lighting(Lighting* L, float time)
 	L->fogR = 0.08f; L->fogG = 0.33f; L->fogB = 0.45f;
 	L->fogDensity = 0.075f;
 	L->time = time;
+	L->knee = 0; // the grotto may glow; mermaids set their own
 }
 
 static float floor_h(float x, float z) { return FLOOR_Y + 0.05f * fsin(x * 1.3f) * fcos(z * 1.1f) + 0.03f * fsin(x * 3.1f + z * 2.3f); }
@@ -53,7 +54,7 @@ void world_update(Game* g, float dt)
 			rest[k] = v3madd(rest[k - 1], v3(0, 1, 0), c->len[k]);
 			stiff[k] = 0.02f;
 		}
-		ChainParams p = { rest, stiff, v3(0, 1.5f, 0), water_current, 1.2f, t, 0.05f, NULL, 0, 1 };
+		ChainParams p = { rest, stiff, v3(0, 1.5f, 0), water_current, 1.2f, t, 0.05f, NULL, 0, NULL, 1, v3(0, 0, 0), 0, 0, 0 };
 		chain_step(c, c->p[0], &p, dt);
 	}
 	g->bubbleT -= dt;
@@ -205,7 +206,7 @@ static void draw_coral(Frame3D* f, float t)
 				float sw = fsin(t * 1.1f + k + b) * 0.02f * i;
 				pts[i] = v3add(base, v3(sinf(a) * lean * h + sw, h * 1.6f, cosf(a) * lean * h));
 			}
-			r3_tube(f, mat, pts, r, 4, v3(1, 0, 0), 5, HEXC(CC[k]));
+			r3_tube(f, mat, pts, r, 4, v3(1, 0, 0), 5, HEXC(CC[k]), FINISH_SATIN);
 		}
 	}
 }

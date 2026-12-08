@@ -1,5 +1,16 @@
 #include "r3d.h"
 #include <stdlib.h>
+#include <string.h>
+
+typedef struct { float spec, env, rim, diffuse; int exp; bool metal, irid; } FinishDef;
+static const FinishDef FINISH[FINISHES] = {
+	/* matte   */ { 0.00f, 0.00f, 0.10f, 1.00f, 8, false, false },
+	/* satin   */ { 0.24f, 0.10f, 0.20f, 1.00f, 8, false, false },
+	/* gloss   */ { 0.85f, 0.30f, 0.25f, 0.95f, 32, false, false },
+	/* pearl   */ { 0.45f, 0.22f, 0.45f, 1.00f, 16, false, true },
+	/* metal   */ { 0.95f, 0.50f, 0.15f, 0.55f, 16, true, false },
+	/* glitter */ { 0.35f, 0.15f, 0.25f, 1.00f, 16, false, false },
+};
 
 void r3_begin(Frame3D* f, const Camera* cam)
 {
@@ -12,17 +23,20 @@ void r3_begin(Frame3D* f, const Camera* cam)
 	f->cam.up = v3cross(f->cam.right, f->cam.fwd);
 }
 
-int r3_mat(Frame3D* f, int tex, int mode, int pass, Col base)
+static int find_mat(Frame3D* f, int tex, int mode, int pass, Col base, int mask)
 {
 	for (int i = 0; i < f->nmat; i++) {
 		Material* m = &f->mats[i];
-		if (m->tex == tex && m->mode == mode && m->pass == pass && m->base == base) return i;
+		if (m->tex == tex && m->mode == mode && m->pass == pass && m->base == base && m->specMask == mask) return i;
 	}
 	if (f->nmat >= R3_MAX_MATS) return 0;
 	Material* m = &f->mats[f->nmat];
-	m->tex = (uint8_t)tex; m->mode = (uint8_t)mode; m->pass = (uint8_t)pass; m->base = base;
+	m->tex = (uint8_t)tex; m->mode = (uint8_t)mode; m->pass = (uint8_t)pass; m->base = base; m->specMask = (uint8_t)mask;
 	return f->nmat++;
 }
+
+int r3_mat(Frame3D* f, int tex, int mode, int pass, Col base) { return find_mat(f, tex, mode, pass, base, 0); }
+int r3_mat_masked(Frame3D* f, int tex, int mode, int pass, Col base) { return find_mat(f, tex, mode, pass, base, 1); }
 
 void r3_tri(Frame3D* f, int mat, Vtx a, Vtx b, Vtx c)
 {
@@ -47,39 +61,49 @@ void r3_billboard(Frame3D* f, int mat, V3 p, float s, Col c)
 }
 
 static Frame3D* sortFrame;
-static int cmp_tris(const void* a, const void* b)
+static int cmp_depth(const void* a, const void* b)
 {
-	const Tri3* ta = &sortFrame->tris[*(const uint16_t*)a];
-	const Tri3* tb = &sortFrame->tris[*(const uint16_t*)b];
-	return ta->key < tb->key ? -1 : (ta->key > tb->key ? 1 : 0);
+	float ka = sortFrame->tris[*(const uint16_t*)a].key, kb = sortFrame->tris[*(const uint16_t*)b].key;
+	return ka > kb ? -1 : (ka < kb ? 1 : 0); // far first
 }
 
 void r3_finish(Frame3D* f)
 {
-	// Opaque and cut-out triangles are grouped by material (few state changes);
-	// translucent ones are drawn last, far to near.
+	// Opaque / cut-out triangles: bucket by (pass, material) so state changes are rare.
+	// Translucent triangles: drawn last, sorted far to near.
+	enum { NB = 3 * R3_MAX_MATS };
+	static int count[NB + 1];
+	memset(count, 0, sizeof(count));
+	int nblend = 0;
 	for (int i = 0; i < f->ntri; i++) {
 		Tri3* t = &f->tris[i];
 		const Material* m = &f->mats[t->mat];
 		if (m->pass == PASS_BLEND) {
-			V3 c = v3(t->v[0].x + t->v[1].x + t->v[2].x, t->v[0].y + t->v[1].y + t->v[2].y,
-			          t->v[0].z + t->v[1].z + t->v[2].z);
-			c = v3mul(c, 1.0f / 3.0f);
-			float d = v3dot(v3sub(c, f->cam.eye), f->cam.fwd);
-			t->key = 1000.0f - d + 2000.0f; // after all opaque keys, far first
+			V3 c = v3(t->v[0].x + t->v[1].x + t->v[2].x, t->v[0].y + t->v[1].y + t->v[2].y, t->v[0].z + t->v[1].z + t->v[2].z);
+			t->key = v3dot(v3sub(v3mul(c, 1.0f / 3.0f), f->cam.eye), f->cam.fwd);
+			nblend++;
 		} else {
-			t->key = (float)(m->pass * 100 + t->mat);
+			count[m->pass * R3_MAX_MATS + t->mat]++;
 		}
-		f->order[i] = (uint16_t)i;
+	}
+	int pos = 0;
+	for (int k = 0; k < NB; k++) { int c = count[k]; count[k] = pos; pos += c; }
+	int blendStart = pos, bp = pos;
+	for (int i = 0; i < f->ntri; i++) {
+		const Material* m = &f->mats[f->tris[i].mat];
+		if (m->pass == PASS_BLEND) f->order[bp++] = (uint16_t)i;
+		else f->order[count[m->pass * R3_MAX_MATS + f->tris[i].mat]++] = (uint16_t)i;
 	}
 	sortFrame = f;
-	qsort(f->order, f->ntri, sizeof(uint16_t), cmp_tris);
+	qsort(f->order + blendStart, nblend, sizeof(uint16_t), cmp_depth);
+
 	f->nbatch = 0;
+	const int maxb = (int)(sizeof(f->batches) / sizeof(f->batches[0]));
 	for (int i = 0; i < f->ntri; i++) {
 		int mat = f->tris[f->order[i]].mat;
 		if (f->nbatch > 0 && f->batches[f->nbatch - 1].mat == mat) {
 			f->batches[f->nbatch - 1].count += 3;
-		} else if (f->nbatch < (int)(sizeof(f->batches) / sizeof(f->batches[0]))) {
+		} else if (f->nbatch < maxb) {
 			Batch* b = &f->batches[f->nbatch++];
 			b->mat = mat; b->first = i * 3; b->count = 3;
 		} else {
@@ -97,33 +121,131 @@ float r3_caustic(float x, float z, float t)
 	return c * c;
 }
 
-Col r3_shade(const Frame3D* f, V3 p, V3 n, Col albedo, float alpha, bool twoSided)
+// Geometry terms are shared by every finish evaluated at the same vertex.
+typedef struct { float ndl, ndv, nh, ry, caus, up, fog, py; } LightGeo;
+
+static LightGeo light_geo(const Frame3D* f, V3 p, V3 n, bool twoSided)
 {
 	const Lighting* L = &f->light;
-	float nd = -v3dot(n, L->sunDir);
-	if (twoSided) nd = fabsf(nd) * 0.85f;
-	if (nd < 0) nd = 0;
-	float up = n.y * 0.5f + 0.5f;
-	if (twoSided) up = 0.75f;
-	float caus = r3_caustic(p.x + p.y * 0.3f, p.z, L->time) * 0.55f * up;
-	float r = (albedo & 255) / 255.0f, g = ((albedo >> 8) & 255) / 255.0f, b = ((albedo >> 16) & 255) / 255.0f;
-	float lr = L->ambR * (0.7f + 0.3f * up) + L->sunR * (nd + caus);
-	float lg = L->ambG * (0.7f + 0.3f * up) + L->sunG * (nd + caus);
-	float lb = L->ambB * (0.7f + 0.3f * up) + L->sunB * (nd + caus);
-	r *= lr; g *= lg; b *= lb;
-	float d = v3dist(p, f->cam.eye);
-	float fog = 1.0f - 1.0f / (1.0f + d * L->fogDensity + d * d * L->fogDensity * L->fogDensity * 0.5f);
-	r = r + (L->fogR - r) * fog;
-	g = g + (L->fogG - g) * fog;
-	b = b + (L->fogB - b) * fog;
-	r = clampf(r, 0, 1); g = clampf(g, 0, 1); b = clampf(b, 0, 1);
-	return RGBA((int)(r * 255), (int)(g * 255), (int)(b * 255), (int)(clampf(alpha, 0, 1) * 255));
+	LightGeo g;
+	V3 toEye = v3sub(f->cam.eye, p);
+	float d = v3len(toEye);
+	V3 V = d > 1e-6f ? v3mul(toEye, 1.0f / d) : v3(0, 0, 1);
+	float ndv = v3dot(n, V);
+	if (twoSided && ndv < 0) { n = v3mul(n, -1); ndv = -ndv; }
+	g.ndv = ndv < 0 ? 0 : ndv;
+	V3 Ld = v3mul(L->sunDir, -1);
+	float ndl = v3dot(n, Ld);
+	g.ndl = ndl < 0 ? 0 : ndl;
+	g.up = n.y * 0.5f + 0.5f;
+	g.caus = r3_caustic(p.x + p.y * 0.3f, p.z, L->time) * 0.55f * g.up;
+	V3 H = v3norm(v3add(Ld, V));
+	float nh = v3dot(n, H);
+	g.nh = nh < 0 ? 0 : nh;
+	g.ry = 2.0f * g.ndv * n.y - V.y; // reflected view ray points at the bright surface
+	g.fog = 1.0f - 1.0f / (1.0f + d * L->fogDensity + d * d * L->fogDensity * L->fogDensity * 0.5f);
+	g.py = p.y;
+	return g;
 }
 
-void r3_tube(Frame3D* f, int mat, const V3* pts, const float* r, int n, V3 ref, int sides, Col albedo)
+// Rolls bright light off gently instead of clipping, so sunlit skin keeps
+// its colour and shape rather than burning out to flat white.
+static inline float soft_light(float x, float knee)
 {
-	static V3 P[24 * 13];
-	static Col C[24 * 13];
+	const float room = 0.3f;
+	return knee <= 0 || x < knee ? x : knee + room * (1.0f - expf(-(x - knee) / room));
+}
+
+static Light light_eval(const Frame3D* f, const LightGeo* g, int finish)
+{
+	const Lighting* L = &f->light;
+	const FinishDef* fd = &FINISH[finish < 0 || finish >= FINISHES ? 0 : finish];
+	Light out;
+	float rim = fd->rim * (1 - g->ndv) * (1 - g->ndv);
+	float amb = 0.7f + 0.3f * g->up, sun = g->ndl + g->caus;
+	out.r = soft_light((L->ambR * amb + L->sunR * sun) * fd->diffuse + rim * 0.75f, L->knee);
+	out.g = soft_light((L->ambG * amb + L->sunG * sun) * fd->diffuse + rim * 0.95f, L->knee);
+	out.b = soft_light((L->ambB * amb + L->sunB * sun) * fd->diffuse + rim * 1.0f, L->knee);
+	out.spec = 0;
+	if (fd->spec > 0) {
+		float s = g->nh;
+		s = s * s; s = s * s; s = s * s; // ^8
+		if (fd->exp >= 16) s = s * s;
+		if (fd->exp >= 32) s = s * s;
+		out.spec = (fd->spec * s * (0.4f + 0.6f * (g->ndl > 0)) + fd->env * smoothstepf(0.05f, 0.9f, g->ry)) * (1 - g->fog);
+	}
+	out.hue = -1;
+	if (fd->irid) {
+		float h = 0.12f + (1 - g->ndv) * 0.9f + 0.08f * fsin(L->time * 0.5f + g->py * 3.0f);
+		out.hue = h - floorf(h);
+	}
+	out.fog = g->fog;
+	return out;
+}
+
+Light r3_light(const Frame3D* f, V3 p, V3 n, bool twoSided, int finish)
+{
+	LightGeo g = light_geo(f, p, n, twoSided);
+	return light_eval(f, &g, finish);
+}
+
+static float hue_row(float h) { return h < 0 ? 0.06f : 0.16f + 0.82f * h; }
+
+static Col fogged(const Frame3D* f, float r, float g, float b, float fog, float a)
+{
+	const Lighting* L = &f->light;
+	r += (L->fogR - r) * fog; g += (L->fogG - g) * fog; b += (L->fogB - b) * fog;
+	return RGBA((int)(clampf(r, 0, 1) * 255), (int)(clampf(g, 0, 1) * 255), (int)(clampf(b, 0, 1) * 255), (int)(clampf(a, 0, 1) * 255));
+}
+
+static Vtx lit_from(const Frame3D* f, const Light* lp, V3 p, float u, float v, Col albedo, float alpha, int finish)
+{
+	Light l = *lp;
+	float ar = (albedo & 255) / 255.0f, ag = ((albedo >> 8) & 255) / 255.0f, ab = ((albedo >> 16) & 255) / 255.0f;
+	float r = ar * l.r, g = ag * l.g, b = ab * l.b, white = l.spec;
+	if (finish == FINISH_METAL) { // tinted highlights belong in the colour
+		r += ar * l.spec; g += ag * l.spec; b += ab * l.spec;
+		white = l.spec * 0.2f;
+	}
+	Vtx o = { p.x, p.y, p.z, u, v, clampf(white, 0, 1), hue_row(l.hue), fogged(f, r, g, b, l.fog, alpha) };
+	return o;
+}
+
+Vtx r3_lit(const Frame3D* f, V3 p, V3 n, float u, float v, Col albedo, float alpha, bool twoSided, int finish)
+{
+	Light l = r3_light(f, p, n, twoSided, finish);
+	return lit_from(f, &l, p, u, v, albedo, alpha, finish);
+}
+
+void r3_lit_both(const Frame3D* f, V3 p, V3 n, float u, float v, Col albedo, int finish, Vtx* overlay, Vtx* plain)
+{
+	LightGeo g = light_geo(f, p, n, false);
+	Light l = light_eval(f, &g, finish);
+	*plain = lit_from(f, &l, p, u, v, albedo, 1, finish);
+	float sheen = finish == FINISH_METAL ? l.spec : l.spec * 0.35f;
+	Vtx o = { p.x, p.y, p.z, u, v, clampf(l.spec, 0, 1), hue_row(l.hue), fogged(f, l.r + sheen, l.g + sheen, l.b + sheen, l.fog, 1) };
+	*overlay = o;
+}
+
+Vtx r3_lit_overlay(const Frame3D* f, V3 p, V3 n, float u, float v, float alpha, int diffuseFinish, int shineFinish)
+{
+	LightGeo g = light_geo(f, p, n, false);
+	Light l = light_eval(f, &g, diffuseFinish);
+	float sheen = diffuseFinish == FINISH_METAL ? l.spec : l.spec * 0.35f; // skin sheen lives in the light colour
+	Light s = shineFinish == diffuseFinish ? l : light_eval(f, &g, shineFinish);
+	Vtx o = { p.x, p.y, p.z, u, v, clampf(s.spec, 0, 1), hue_row(s.hue),
+	          fogged(f, l.r + sheen, l.g + sheen, l.b + sheen, l.fog, alpha) };
+	return o;
+}
+
+Col r3_shade(const Frame3D* f, V3 p, V3 n, Col albedo, float alpha, bool twoSided)
+{
+	return r3_lit(f, p, n, 0, 0, albedo, alpha, twoSided, FINISH_MATTE).c;
+}
+
+void r3_tube(Frame3D* f, int mat, const V3* pts, const float* r, int n, V3 ref, int sides, Col albedo, int finish)
+{
+	static Vtx P[24 * 13];
 	if (n > 24) n = 24;
 	if (sides > 12) sides = 12;
 	for (int i = 0; i < n; i++) {
@@ -133,14 +255,12 @@ void r3_tube(Frame3D* f, int mat, const V3* pts, const float* r, int n, V3 ref, 
 		for (int s = 0; s <= sides; s++) {
 			float a = TAU_F * s / sides;
 			V3 d = v3add(v3mul(X, cosf(a)), v3mul(Z, sinf(a)));
-			int k = i * (sides + 1) + s;
-			P[k] = v3madd(pts[i], d, r[i]);
-			C[k] = r3_shade(f, P[k], d, albedo, 1, false);
+			P[i * (sides + 1) + s] = r3_lit(f, v3madd(pts[i], d, r[i]), d, (float)s / sides, (float)i / (n - 1), albedo, 1, false, finish);
 		}
 	}
 	for (int i = 0; i + 1 < n; i++)
 		for (int s = 0; s < sides; s++) {
 			int a = i * (sides + 1) + s, b = a + 1, c = a + sides + 1, d = c + 1;
-			r3_quad(f, mat, vtx(P[a], 0, 0, C[a]), vtx(P[b], 0, 0, C[b]), vtx(P[d], 0, 0, C[d]), vtx(P[c], 0, 0, C[c]));
+			r3_quad(f, mat, P[a], P[b], P[d], P[c]);
 		}
 }

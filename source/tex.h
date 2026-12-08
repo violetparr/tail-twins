@@ -3,24 +3,19 @@
 #pragma once
 #include "gfx.h"
 
+enum { PART_FACE, PART_TOP, PART_TAIL, PART_FIN, PART_LOCK, PARTS };
+
 enum {
 	TEX_WHITE,
 	TEX_HAIR_SILK, TEX_HAIR_WAVES, TEX_HAIR_CURLS, TEX_HAIR_BRAID,
-	TEX_SCALP, TEX_BUBBLE, TEX_GLOW, TEX_PEARL, TEX_SAND,
-	TEX_FACE0, TEX_TAIL0, TEX_FIN0,
-	TEX_FACE1, TEX_TAIL1, TEX_FIN1,
-	TEX_COUNT
+	TEX_SCALP, TEX_BUBBLE, TEX_GLOW, TEX_PEARL, TEX_SAND, TEX_SPEC, TEX_SPARK,
+	TEX_CANVAS0,
+	TEX_COUNT = TEX_CANVAS0 + 2 * PARTS
 };
-#define TEX_FACE(t) (TEX_FACE0 + (t) * 3)
-#define TEX_TAIL(t) (TEX_TAIL0 + (t) * 3)
-#define TEX_FIN(t)  (TEX_FIN0 + (t) * 3)
+#define TEX_PART(twin, part) (TEX_CANVAS0 + (twin) * PARTS + (part))
 
-#define FACE_W 128
-#define FACE_H 128
-#define TAIL_W 128
-#define TAIL_H 256
-#define FIN_W 128
-#define FIN_H 128
+#define HAIR_TW 64
+#define HAIR_TH 256
 
 typedef struct {
 	int w, h;
@@ -30,6 +25,10 @@ typedef struct {
 } Texture;
 
 extern Texture g_tex[TEX_COUNT];
+extern const int PART_W[PARTS], PART_H[PARTS];
 
 void tex_init_all(void);
 static inline void tex_touch(int id) { g_tex[id].version++; }
+// Procedural hair lock (design 0-3) into a w x h buffer. If tinted, strands are
+// coloured root->tip; otherwise they are grey (tinted later by vertex colour).
+void gen_hair(Col* out, int w, int h, int design, bool tinted, Col root, Col tip);

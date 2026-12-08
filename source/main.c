@@ -17,7 +17,7 @@
 	 GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) | \
 	 GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))
 
-typedef struct { float pos[3]; float tc[2]; u8 clr[4]; } GpuVtx;
+typedef struct { float pos[3]; float tc[2]; float tc1[2]; u8 clr[4]; } GpuVtx; // 32 bytes
 
 static Game game;
 static Frame3D frame;
@@ -85,6 +85,7 @@ static void fill_vbo(void)
 			const Vtx* v = &t->v[k];
 			o->pos[0] = v->x; o->pos[1] = v->y; o->pos[2] = v->z;
 			o->tc[0] = v->u; o->tc[1] = 1.0f - v->v;
+			o->tc1[0] = v->s; o->tc1[1] = 1.0f - v->t;
 			memcpy(o->clr, &v->c, 4);
 		}
 	}
@@ -97,14 +98,16 @@ static void setup_3d(void)
 	C3D_AttrInfo* ai = C3D_GetAttrInfo();
 	AttrInfo_Init(ai);
 	AttrInfo_AddLoader(ai, 0, GPU_FLOAT, 3);         // v0 = position
-	AttrInfo_AddLoader(ai, 1, GPU_FLOAT, 2);         // v1 = texcoord
-	AttrInfo_AddLoader(ai, 2, GPU_UNSIGNED_BYTE, 4); // v2 = colour
+	AttrInfo_AddLoader(ai, 1, GPU_FLOAT, 2);         // v1 = texcoord (surface)
+	AttrInfo_AddLoader(ai, 2, GPU_FLOAT, 2);         // v2 = texcoord (shine ramp)
+	AttrInfo_AddLoader(ai, 3, GPU_UNSIGNED_BYTE, 4); // v3 = colour
 	C3D_BufInfo* bi = C3D_GetBufInfo();
 	BufInfo_Init(bi);
-	BufInfo_Add(bi, vbo, sizeof(GpuVtx), 3, 0x210);
+	BufInfo_Add(bi, vbo, sizeof(GpuVtx), 4, 0x3210);
+	C3D_TexBind(1, &gpuTex[TEX_SPEC]);
 	C3D_CullFace(GPU_CULL_NONE);
 	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
-	for (int i = 2; i < 6; i++) C3D_TexEnvInit(C3D_GetTexEnv(i));
+	for (int i = 3; i < 6; i++) C3D_TexEnvInit(C3D_GetTexEnv(i));
 }
 
 static void set_material(const Material* m)
@@ -112,8 +115,22 @@ static void set_material(const Material* m)
 	C3D_TexBind(0, &gpuTex[m->tex]);
 	C3D_TexEnv* e0 = C3D_GetTexEnv(0);
 	C3D_TexEnv* e1 = C3D_GetTexEnv(1);
+	C3D_TexEnv* e2 = C3D_GetTexEnv(2);
 	C3D_TexEnvInit(e0);
 	C3D_TexEnvInit(e1);
+	C3D_TexEnvInit(e2);
+	// stage 2: add the white/pearly highlight from the shine ramp (texture 1);
+	// for painted outfits it is masked by the paint's alpha
+	if (m->specMask) {
+		C3D_TexEnvSrc(e2, C3D_RGB, GPU_TEXTURE1, GPU_TEXTURE0, GPU_PREVIOUS);
+		C3D_TexEnvOpRgb(e2, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA, GPU_TEVOP_RGB_SRC_COLOR);
+		C3D_TexEnvFunc(e2, C3D_RGB, GPU_MULTIPLY_ADD);
+	} else {
+		C3D_TexEnvSrc(e2, C3D_RGB, GPU_PREVIOUS, GPU_TEXTURE1, GPU_PRIMARY_COLOR);
+		C3D_TexEnvFunc(e2, C3D_RGB, GPU_ADD);
+	}
+	C3D_TexEnvSrc(e2, C3D_Alpha, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS);
+	C3D_TexEnvFunc(e2, C3D_Alpha, GPU_REPLACE);
 	if (m->mode == MODE_OVERLAY) {
 		// painted overlay: mix(base colour, texture, texture alpha), then lit
 		C3D_TexEnvSrc(e0, C3D_RGB, GPU_TEXTURE0, GPU_CONSTANT, GPU_TEXTURE0);
@@ -265,7 +282,7 @@ int main(int argc, char** argv)
 	shaderProgramSetVsh(&program, &vshader->DVLE[0]);
 	uLoc_projView = shaderInstanceGetUniformLocation(program.vertexShader, "projView");
 	vbo = linearAlloc(sizeof(GpuVtx) * 3 * R3_MAX_TRIS);
-	swizzleBuf = linearAlloc(TAIL_W * TAIL_H * 4);
+	swizzleBuf = linearAlloc(256 * 256 * 4);
 
 	mkdir("sdmc:/3ds", 0777);
 	mkdir(SAVE_DIR, 0777);
@@ -277,6 +294,12 @@ int main(int argc, char** argv)
 		if (in.down & BTN_START) break;
 
 		game_update(&game, &in, 1.0f / 60.0f);
+		{ // frame rate for the SELECT overlay
+			static u64 last;
+			u64 now = osGetTime();
+			if (last) game.fps += ((1000.0f / (float)(now - last + 1)) - game.fps) * 0.1f;
+			last = now;
+		}
 		if (game.renameRequest >= 0) {
 			int twin = game.renameRequest;
 			game.renameRequest = -1;

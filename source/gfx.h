@@ -65,6 +65,7 @@ Col col_scale(Col c, float k);          // multiply rgb, keep alpha
 Col col_alpha(Col c, float a);          // replace alpha (0..1)
 Col col_mulalpha(Col c, float a);       // multiply alpha
 Col col_hsv(float h, float s, float v, float a);
+void col_to_hsv(Col c, float* h, float* s, float* v);
 Col col_light(Col c, float mul, Col add, float addAmt); // c*mul + add*amt
 
 // ---- draw list ----

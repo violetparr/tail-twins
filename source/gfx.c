@@ -77,6 +77,23 @@ Col col_hsv(float h, float s, float v, float a)
 	return RGBA((int)(r * 255), (int)(g * 255), (int)(b * 255), clampi((int)(a * 255)));
 }
 
+void col_to_hsv(Col c, float* h, float* s, float* v)
+{
+	float r = ch(c, 0) / 255.0f, g = ch(c, 1) / 255.0f, b = ch(c, 2) / 255.0f;
+	float mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+	float mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+	float d = mx - mn;
+	*v = mx;
+	*s = mx > 1e-6f ? d / mx : 0;
+	if (d < 1e-6f) { *h = 0; return; }
+	float hh;
+	if (mx == r) hh = (g - b) / d;
+	else if (mx == g) hh = 2 + (b - r) / d;
+	else hh = 4 + (r - g) / d;
+	hh /= 6.0f;
+	*h = hh < 0 ? hh + 1 : hh;
+}
+
 // ---------------------------------------------------------------- draw list
 
 void dl_clear(DrawList* dl)

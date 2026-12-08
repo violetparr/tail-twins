@@ -1,5 +1,7 @@
-// physics.h - 3D Verlet chains for hair cards, the tail, fin rays and kelp.
+// physics.h - 3D Verlet chains for hair locks, the tail and kelp, plus a
+// simple "rest-spring cloth" used for the fins.
 #pragma once
+#include <stdbool.h>
 #include "math3d.h"
 
 #define CHAIN_MAX 16
@@ -12,6 +14,7 @@ typedef struct {
 } Chain;
 
 typedef struct { V3 c; float r; } Sphere;
+typedef struct { V3 c; Basis b; V3 r; } Ellipsoid; // collide with an oriented ellipsoid (the head)
 
 typedef struct {
 	const V3* rest;       // target pose per node (may be NULL)
@@ -21,11 +24,17 @@ typedef struct {
 	float fieldScale;
 	float time;
 	float drag;           // velocity loss per step
-	const Sphere* spheres; // colliders
+	const Sphere* spheres;
 	int nspheres;
+	const Ellipsoid* ell;
 	int iters;
+	// flutter: a wave of sideways force that grows toward the tip
+	V3 flutterDir;
+	float flutterAmp, flutterFreq, flutterPhase;
 } ChainParams;
 
 void chain_init(Chain* c, V3 root, V3 dir, int n, float segLen);
 void chain_step(Chain* c, V3 root, const ChainParams* prm, float dt);
 V3 water_current(V3 p, float t);
+// Push p out of the ellipsoid (scaled by k). Returns true if it moved.
+bool ellipsoid_push(const Ellipsoid* e, float k, V3* p);
