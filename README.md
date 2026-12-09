@@ -23,6 +23,19 @@ A 3D homebrew game for the Nintendo 3DS about two mermaid princess sisters, Cora
 - **Water sliders:** Ripple, Flutter, Float, Hair flow, Fin flow, Sway, and a *Make a wave* button.
 - Saves from build 0.2 carry over: names, styles, colours, and your face and tail paintings. Fins start fresh because they are now drawn freely.
 
+**Build 0.4**
+- **Your own model:** Style → Body → Model → *Your model* swaps a twin to the imported mermaid in `data/custom_model.bin`. Her arms, tail and head move like the built-in twins. Her hair is split into 7 soft sections that float and swing.
+- **Built-in hair:** about 25 broad locks instead of about 60 thin ones. Past the roots they're nearly free, so they drift and swing in the water.
+- **Faster:** each built-in mermaid is about 5,000 triangles instead of 8,500.
+
+To use a different model, export a textured `.glb` (T-pose, Y up, facing +Z, tail at the bottom). Then run:
+
+```sh
+python3 tools/import_model.py your_model.glb data/custom_model.bin
+```
+
+The script needs numpy and Pillow.
+
 ## Controls
 | | |
 |---|---|
@@ -74,5 +87,7 @@ mkdir -p frames && ./host/tt_host frames && python3 host/compose.py frames
 | `source/physics.c` | Verlet chains with springs, flutter and collisions |
 | `source/world.c` | The grotto |
 | `source/game.c` | Modes, camera and the touch-screen studio |
+| `source/custom.c` | Loads and skins the imported model, and runs its hair chains |
+| `tools/import_model.py` | Converts a .glb into `data/custom_model.bin` |
 | `source/main.c` | 3DS renderer (citro3d + citro2d), input, keyboard |
 | `meta/` | Icon, banner, banner jingle and CIA settings |
