@@ -2,6 +2,7 @@
 // both screens in software (mimicking the 3DS GPU setup) for preview images.
 #include "../source/game.h"
 #include "../source/tex.h"
+#include "../source/custom.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -221,6 +222,49 @@ static void shot(const char* out, const char* name)
 int main(int argc, char** argv)
 {
 	const char* out = argc > 1 ? argv[1] : "frames";
+	{
+		// the bundled model, as the 3DS build links it in
+		static uint8_t* blob;
+		FILE* f = fopen("data/custom_model.bin", "rb");
+		if (f) {
+			fseek(f, 0, SEEK_END);
+			long n = ftell(f);
+			fseek(f, 0, SEEK_SET);
+			blob = malloc((size_t)n);
+			if (blob && fread(blob, 1, (size_t)n, f) == (size_t)n) custom_set_blob(blob, (size_t)n);
+			fclose(f);
+		}
+	}
+	if (argc > 2 && strcmp(argv[2], "custom") == 0) {
+		// The imported model: studio, hair close-up, back view, swimming.
+		game_init(&game, "", 3);
+		game.looks[0].model = 1;
+		game.group = GROUP_STYLE;
+		Input in;
+		const float dt = 1.0f / 60.0f;
+		double cpuMs = 0; int frames = 0;
+		for (int fr = 0; fr < 60 * 12; fr++) {
+			float t = fr * dt;
+			memset(&in, 0, sizeof in);
+			game.tab = getenv("CTAB") ? atoi(getenv("CTAB")) : t < 4.5f ? TAB_BODY : TAB_HAIR;
+			if (getenv("CYAW")) game.camYaw = (float)atof(getenv("CYAW"));
+			if (t > 3.0f && t < 4.0f) in.stickX = 1.0f;          // orbit round to her back
+			if (fr == 60 * 7) in.down |= BTN_A;                     // swim
+			if (t > 7.0f) { in.held |= BTN_A; in.stickX = t < 9.5f ? 0.5f : -0.6f; in.stickY = t < 8.5f ? -0.3f : 0.2f; }
+			struct timespec t0, t1;
+			clock_gettime(CLOCK_MONOTONIC, &t0);
+			game_update(&game, &in, dt);
+			game_render(&game, &top, &bot);
+			clock_gettime(CLOCK_MONOTONIC, &t1);
+			cpuMs += (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+			frames++;
+			static const int SHOTS[] = { 60 * 2, 60 * 4 + 30, 60 * 6, 60 * 8, 60 * 10, 60 * 12 - 1 };
+			for (int k = 0; k < 6; k++)
+				if (fr == SHOTS[k]) { char nm[16]; snprintf(nm, sizeof nm, "c%d", k); shot(out, nm); }
+		}
+		printf("custom model: %.2f ms/frame, %d triangles\n", cpuMs / frames, top.ntri);
+		return 0;
+	}
 	if (argc > 2 && strcmp(argv[2], "gallery") == 0) {
 		// Render every hair style, fringe and head shape for review.
 		game_init(&game, "", 3);
