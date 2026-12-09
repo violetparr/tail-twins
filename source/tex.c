@@ -183,6 +183,8 @@ static void make_spec(void)
 void tex_init_all(void)
 {
 	alloc_tex(TEX_WHITE, 8, 8, false);
+	alloc_tex(TEX_MODEL, 8, 8, false); // replaced by custom_load() when a model is bundled
+	for (int i = 0; i < 64; i++) g_tex[TEX_MODEL].px[i] = RGBA(255, 255, 255, 255);
 	for (int i = 0; i < 64; i++) g_tex[TEX_WHITE].px[i] = RGBA(255, 255, 255, 255);
 	for (int d = 0; d < 4; d++) {
 		alloc_tex(TEX_HAIR_SILK + d, HAIR_TW, HAIR_TH, false);

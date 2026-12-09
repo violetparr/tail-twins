@@ -6,7 +6,7 @@
 #include "look.h"
 #include "r3d.h"
 
-#define MAX_CARDS 72
+#define MAX_CARDS 40
 #define FIN_N 9
 #define FR_N 5
 #define TAIL_NODES 14
@@ -55,6 +55,8 @@ typedef struct {
 	int ncards;
 	Chain braid;
 	bool hasBraid;
+	Chain chair[8];       // hair chains of the imported model
+	bool chairInit;
 	uint32_t key;
 } Mermaid;
 

@@ -2,6 +2,7 @@
 // five paint canvases, a colour wheel, hair/body/finish/water settings.
 #include "game.h"
 #include "tex.h"
+#include "custom.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -77,6 +78,7 @@ void game_init(Game* g, const char* saveDir, uint32_t seed)
 	g->shineTarget = CT_TAIL;
 	strncpy(g->saveDir, saveDir ? saveDir : "", sizeof(g->saveDir) - 1);
 	tex_init_all();
+	custom_available(); // unpacks the bundled model and its texture, if there is one
 	look_default(&g->looks[0], 0);
 	look_default(&g->looks[1], 1);
 	char path[192];
@@ -524,7 +526,13 @@ static void ui_body(UI* ui)
 		ui_label(ui, 8, 144 + i * 20, 14, labels[i]);
 		ui_slider(ui, SL_TLEN + i, 82, 144 + i * 20, 228, 14, vals[i]);
 	}
-	if (ui->dl) {
+	if (custom_available()) {
+		static const char* const MODELS[2] = { "Built-in", "Your model" };
+		ui_label(ui, 8, 208, 17, "Model");
+		ui_grid(ui, 52, 208, 264, 17, 2, MODELS, 2, &l->model);
+		if (ui->dl && l->model)
+			dl_text(ui->dl, 160, 230, 0.32f, UI_PINK, TXT_CENTER | TXT_VCENTER, "Your model uses its own look; hair and water sliders still work");
+	} else if (ui->dl) {
 		dl_text(ui->dl, 160, 212, 0.34f, UI_DIM, TXT_CENTER | TXT_VCENTER, "Draw any fin shape you like on the Fins tab");
 		dl_text(ui->dl, 160, 226, 0.34f, UI_DIM, TXT_CENTER | TXT_VCENTER, "and her outfit on the Top tab");
 	}
@@ -642,7 +650,14 @@ static void ui_run(Game* g, DrawList* dl, const Input* in)
 		}
 
 	int part = tab_part(g->tab);
-	if (part >= 0) ui_paint(&ui, part);
+	if (part >= 0) {
+		ui_paint(&ui, part);
+		if (dl && g->looks[g->sel].model && custom_available()) {
+			dl_roundrect(dl, 8, 186, 196, 30, 8, col_alpha(HEXC(0x061528), 0.85f));
+			dl_text(dl, 106, 196, 0.34f, UI_PINK, TXT_CENTER | TXT_VCENTER, "Painting shows on the built-in body.");
+			dl_text(dl, 106, 208, 0.34f, UI_DIM, TXT_CENTER | TXT_VCENTER, "Switch Model in Style > Body.");
+		}
+	}
 	else if (g->tab == TAB_HAIR) ui_hair(&ui);
 	else if (g->tab == TAB_BODY) ui_body(&ui);
 	else if (g->tab == TAB_SHINE) ui_shine(&ui);

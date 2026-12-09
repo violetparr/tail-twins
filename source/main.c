@@ -6,8 +6,10 @@
 #include <string.h>
 #include <sys/stat.h>
 #include "vshader_shbin.h"
+#include "custom_model_bin.h"
 #include "game.h"
 #include "tex.h"
+#include "custom.h"
 
 #define SAVE_DIR "sdmc:/3ds/TailTwins"
 #define MAX_IOD 0.07f
@@ -282,10 +284,11 @@ int main(int argc, char** argv)
 	shaderProgramSetVsh(&program, &vshader->DVLE[0]);
 	uLoc_projView = shaderInstanceGetUniformLocation(program.vertexShader, "projView");
 	vbo = linearAlloc(sizeof(GpuVtx) * 3 * R3_MAX_TRIS);
-	swizzleBuf = linearAlloc(256 * 256 * 4);
+	swizzleBuf = linearAlloc(512 * 512 * 4);
 
 	mkdir("sdmc:/3ds", 0777);
 	mkdir(SAVE_DIR, 0777);
+	custom_set_blob(custom_model_bin, custom_model_bin_size);
 	game_init(&game, SAVE_DIR, (uint32_t)osGetTime());
 
 	while (aptMainLoop()) {

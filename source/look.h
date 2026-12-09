@@ -23,7 +23,8 @@ typedef struct {
 	uint8_t finish[FINISH_SLOTS];
 	uint8_t tpl[5];      // last starting design applied per paint part
 	uint8_t painted;     // bit per paint part: hand-painted since its design was applied
-	uint8_t reserved[2];
+	uint8_t model;       // 0 built-in body, 1 the imported model (data/custom_model.bin)
+	uint8_t reserved[1];
 	Col hairColor, hairTip, skin, tail, scales, top, fins, crownCol;
 } Look;
 

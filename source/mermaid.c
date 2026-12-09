@@ -2,7 +2,11 @@
 // x = side, y = spine (up), z = chest forward. The hip (top of the tail) is the origin.
 #include "mermaid.h"
 #include "tex.h"
+#include "custom.h"
 #include <string.h>
+#ifdef TT_COUNT
+#include <stdio.h>
+#endif
 
 #define DEG (PI_F / 180.0f)
 #define NECK_PIVOT 0.60f
@@ -232,9 +236,9 @@ static void pulled_back(Mermaid* m, float targetLon, float targetLat, float len)
 {
 	// short locks hugging the scalp, combed toward a tie point
 	(void)targetLon; (void)targetLat;
-	for (int i = 0; i < 9; i++) {
-		float lon = -80 + i * 20.0f;
-		CardDef* c = add_card(m, lon, 50, v3(-sinf(lon * DEG) * 0.25f, -0.5f, -1), 0.08f, len, 1.0f, 2);
+	for (int i = 0; i < 6; i++) {
+		float lon = -75 + i * 30.0f;
+		CardDef* c = add_card(m, lon, 50, v3(-sinf(lon * DEG) * 0.25f, -0.5f, -1), 0.12f, len, 1.0f, 2);
 		if (c) { c->curve *= 0.3f; c->twist = 0; }
 	}
 }
@@ -248,61 +252,63 @@ static void build_cards(Mermaid* m)
 	const float L0 = 0.18f + s01(l->hairLen) * 0.8f;
 	const float w = s01(l->hairWild);
 	bool swept = l->back == BACK_SWEPT;
+	// Fewer, broader locks: each card is a wide ribbon of hair, layered so
+	// they overlap and cross as they fall.
 	switch (l->back) {
 	case BACK_LONG:
 	case BACK_SWEPT: {
-		for (int i = 0; i < 12; i++) { // under layer
-			float lon = 100 + i * 14.5f;
-			V3 f = v3(sinf(lon * DEG) * 0.15f + (swept ? 0.45f : 0), -1, -0.25f);
-			add_card(m, lon, 2, f, 0.08f, L0, 0.62f, 2);
+		for (int i = 0; i < 5; i++) { // under layer
+			float lon = 112 + i * 34.0f;
+			V3 f = v3(sinf(lon * DEG) * 0.2f + (swept ? 0.45f : 0), -1, -0.25f);
+			add_card(m, lon, 4, f, 0.17f, L0, 0.62f, 2);
 		}
-		for (int i = 0; i < 16; i++) { // mid layer
-			float lon = 72 + i * 14.4f;
-			float s = sinf(lon * DEG);
-			V3 f = v3(s * 0.32f, -1, -0.12f);
-			if (swept) { f.x += 0.5f; if (s > 0.1f) f.z += 0.55f; }
-			add_card(m, lon, 28, f, 0.07f, L0 * 0.97f, 0.82f, 2);
+		for (int i = 0; i < 6; i++) { // mid layer
+			float lon = 80 + i * 40.0f;
+			float sn = sinf(lon * DEG);
+			V3 f = v3(sn * 0.35f, -1, -0.12f);
+			if (swept) { f.x += 0.5f; if (sn > 0.1f) f.z += 0.55f; }
+			add_card(m, lon, 28, f, 0.16f, L0 * 0.97f, 0.82f, 2);
 		}
-		for (int i = 0; i < 12; i++) { // crown layer
-			float lon = 105 + i * 13.6f;
+		for (int i = 0; i < 5; i++) { // crown layer
+			float lon = 112 + i * 34.0f;
 			V3 f = v3(sinf(lon * DEG) * 0.3f + (swept ? 0.25f : 0), -0.85f, -0.45f);
-			add_card(m, lon, 58, f, 0.065f, L0 * 0.9f, 0.95f, 2);
+			add_card(m, lon, 56, f, 0.14f, L0 * 0.9f, 0.95f, 2);
 		}
-		for (int i = 0; i < 7; i++) { // top, swept back from the hairline
-			float lon = -60 + i * 20.0f;
-			CardDef* c = add_card(m, lon, 74, v3(sinf(lon * DEG) * 0.3f + (swept ? 0.2f : 0), -0.7f, -0.7f), 0.07f, L0 * 0.85f, 1.0f, 2);
+		for (int i = 0; i < 4; i++) { // top, swept back from the hairline
+			float lon = -54 + i * 36.0f;
+			CardDef* c = add_card(m, lon, 72, v3(sinf(lon * DEG) * 0.3f + (swept ? 0.2f : 0), -0.7f, -0.7f), 0.13f, L0 * 0.85f, 1.0f, 2);
 			if (c) c->curve *= 0.5f;
 		}
 		for (int s = -1; s <= 1; s += 2) // locks over the shoulders
-			add_card(m, swept ? 66.0f : s * 66.0f, 22, v3(swept ? 0.35f : s * 0.2f, -1, 0.45f), 0.065f, L0 * 0.85f, 0.95f, 2);
-		for (int i = 0; i < 12; i++) { // flyaway wisps
-			float lon = 60 + rng_float(&hairRng) * 240;
-			add_card(m, lon, 10 + rng_float(&hairRng) * 50, v3(sinf(lon * DEG) * 0.4f + (swept ? 0.4f : 0), -1, -0.2f),
-			         0.018f + 0.012f * rng_float(&hairRng), L0 * (0.8f + 0.25f * rng_float(&hairRng)), 0.95f, 1);
+			add_card(m, swept ? 66.0f : s * 66.0f, 22, v3(swept ? 0.35f : s * 0.2f, -1, 0.45f), 0.11f, L0 * 0.85f, 0.95f, 2);
+		for (int i = 0; i < 3; i++) { // a few loose strands
+			float lon = 90 + rng_float(&hairRng) * 180;
+			add_card(m, lon, 15 + rng_float(&hairRng) * 40, v3(sinf(lon * DEG) * 0.4f + (swept ? 0.4f : 0), -1, -0.2f),
+			         0.035f, L0 * (0.85f + 0.2f * rng_float(&hairRng)), 0.95f, 1);
 		}
 		break;
 	}
 	case BACK_PONY: {
 		pulled_back(m, 180, 40, 0.16f);
 		V3 root = head_shape_pt(headdef(m), 40 * DEG, PI_F, 1.0f);
-		for (int i = 0; i < 16; i++) {
-			CardDef* c = add_card(m, 180, 40, v3(rj() * 0.25f, -1, -0.35f), 0.06f, L0 * 0.95f, 0.75f + 0.25f * (i & 1), 2);
+		for (int i = 0; i < 7; i++) {
+			CardDef* c = add_card(m, 180, 40, v3(rj() * 0.25f, -1, -0.35f), 0.11f, L0 * 0.95f, 0.75f + 0.25f * (i & 1), 2);
 			if (!c) break;
 			c->useRoot = true;
 			c->rootLocal = v3add(root, v3(rj() * 0.012f, rj() * 0.012f, -0.01f));
 			c->hasStart = true;
 			c->start = fallv(rj() * 0.3f, 0.45f, -1);
 		}
-		for (int i = 0; i < 4; i++)
-			add_card(m, 120 + i * 40.0f, 20, v3(0, -1, -0.2f), 0.02f, L0 * 0.7f, 0.95f, 1);
+		for (int i = 0; i < 2; i++)
+			add_card(m, 130 + i * 100.0f, 20, v3(0, -1, -0.2f), 0.03f, L0 * 0.7f, 0.95f, 1);
 		break;
 	}
 	case BACK_PIGTAILS: {
 		pulled_back(m, 180, 30, 0.14f);
 		for (int s = -1; s <= 1; s += 2) {
 			V3 root = head_shape_pt(headdef(m), 36 * DEG, s * 100 * DEG, 1.0f);
-			for (int i = 0; i < 9; i++) {
-				CardDef* c = add_card(m, s * 100.0f, 36, v3(s * 0.3f + rj() * 0.15f, -1, -0.05f), 0.058f, L0 * 0.85f, 0.75f + 0.25f * (i & 1), 2);
+			for (int i = 0; i < 4; i++) {
+				CardDef* c = add_card(m, s * 100.0f, 36, v3(s * 0.3f + rj() * 0.15f, -1, -0.05f), 0.1f, L0 * 0.85f, 0.75f + 0.25f * (i & 1), 2);
 				if (!c) break;
 				c->useRoot = true;
 				c->rootLocal = v3add(root, v3(s * 0.008f, rj() * 0.01f, rj() * 0.01f));
@@ -314,8 +320,8 @@ static void build_cards(Mermaid* m)
 	}
 	case BACK_BUN:
 		pulled_back(m, 180, 58, 0.17f);
-		for (int i = 0; i < 3; i++)
-			add_card(m, 150 + i * 30.0f, -5, v3(0, -1, -0.1f), 0.022f, 0.22f, 0.9f, 1);
+		for (int i = 0; i < 2; i++)
+			add_card(m, 160 + i * 40.0f, -5, v3(0, -1, -0.1f), 0.03f, 0.22f, 0.9f, 1);
 		break;
 	case BACK_BRAID:
 		pulled_back(m, 180, 0, 0.2f);
@@ -325,34 +331,33 @@ static void build_cards(Mermaid* m)
 
 	switch (l->front) {
 	case FRONT_SIDE:
-		for (int i = 0; i < 5; i++)
-			fringe(m, -45 + i * 20.0f, 56, v3(0.6f, -0.9f, 0.22f), 0.06f, 0.19f + 0.03f * rng_float(&hairRng), 2);
+		for (int i = 0; i < 3; i++)
+			fringe(m, -42 + i * 30.0f, 56, v3(0.6f, -0.9f, 0.22f), 0.075f, 0.19f + 0.03f * rng_float(&hairRng), 2);
 		break;
 	case FRONT_BLUNT:
-		for (int i = 0; i < 7; i++) {
-			float lon = -54 + i * 18.0f;
-			fringe(m, lon, 56, v3(sinf(lon * DEG) * 0.15f, -1, 0.28f), 0.05f, 0.13f, 2);
+		for (int i = 0; i < 4; i++) {
+			float lon = -48 + i * 32.0f;
+			fringe(m, lon, 56, v3(sinf(lon * DEG) * 0.15f, -1, 0.28f), 0.08f, 0.13f, 2);
 		}
 		break;
 	case FRONT_CURTAIN:
 		for (int s = -1; s <= 1; s += 2)
-			for (int i = 0; i < 3; i++)
-				fringe(m, s * (8 + i * 18.0f), 56, v3(s * 0.45f, -1, 0.18f), 0.055f, 0.21f, 2);
+			for (int i = 0; i < 2; i++)
+				fringe(m, s * (24 + i * 24.0f), 56, v3(s * 0.5f, -1, 0.18f), 0.07f, 0.21f, 2);
 		break;
 	case FRONT_WISPY:
-		for (int i = 0; i < 9; i++) {
-			float lon = -50 + i * 12.5f;
-			fringe(m, lon, 56, v3(rj() * 0.2f, -1, 0.28f), 0.022f, 0.11f + 0.04f * rng_float(&hairRng), 1);
+		for (int i = 0; i < 6; i++) {
+			float lon = -50 + i * 20.0f;
+			fringe(m, lon, 56, v3(rj() * 0.2f, -1, 0.28f), 0.035f, 0.11f + 0.04f * rng_float(&hairRng), 1);
 		}
 		break;
 	case FRONT_FRAMING:
 		for (int s = -1; s <= 1; s += 2)
-			for (int i = 0; i < 2; i++)
-				fringe(m, s * (40 + i * 15.0f), 45, v3(s * 0.15f, -1, 0.5f), 0.05f, L0 * 0.75f, 2);
+			fringe(m, s * 45.0f, 45, v3(s * 0.15f, -1, 0.5f), 0.08f, L0 * 0.75f, 2);
 		break;
 	default:
-		for (int i = 0; i < 4; i++)
-			fringe(m, -30 + i * 20.0f, 56, v3(0, -0.5f, -1), 0.065f, 0.25f, 2);
+		for (int i = 0; i < 3; i++)
+			fringe(m, -27 + i * 27.0f, 56, v3(0, -0.5f, -1), 0.1f, 0.25f, 2);
 		break;
 	}
 	(void)w;
@@ -360,7 +365,7 @@ static void build_cards(Mermaid* m)
 
 static int card_nodes(const CardDef* c, float* seg)
 {
-	int n = 4 + (int)(c->len / 0.055f);
+	int n = 4 + (int)(c->len / 0.065f);
 	if (n > CHAIN_MAX) n = CHAIN_MAX;
 	*seg = c->len / (n - 1);
 	return n;
@@ -453,7 +458,7 @@ static void build_hair(Mermaid* m)
 static uint32_t config_key(const Look* l)
 {
 	uint32_t k = 2166136261u;
-	const uint8_t v[] = { l->back, l->front, l->hairLen, l->hairWild, l->hairVolume, l->head, l->tailLen, l->frills };
+	const uint8_t v[] = { l->back, l->front, l->hairLen, l->hairWild, l->hairVolume, l->head, l->tailLen, l->frills, l->model };
 	for (size_t i = 0; i < sizeof(v); i++) { k ^= v[i]; k *= 16777619u; }
 	return k;
 }
@@ -466,7 +471,7 @@ void mermaid_init(Mermaid* m, Look* look, int twin, V3 pos)
 	m->pos = pos;
 	m->phase = twin * 1.7f;
 	update_frames(m);
-	m->tailLen = 0.85f + s01(look->tailLen) * 0.4f;
+	m->tailLen = look->model && custom_available() ? custom_tail_len() : 0.85f + s01(look->tailLen) * 0.4f;
 	chain_init(&m->tail, pos, v3(0, -1, 0), TAIL_NODES, m->tailLen / (TAIL_NODES - 1));
 	build_hair(m);
 	m->key = config_key(look);
@@ -508,7 +513,8 @@ void mermaid_update(Mermaid* m, float steerYaw, float steerPitch, float thrust, 
 	uint32_t key = config_key(l);
 	if (key != m->key) {
 		m->key = key;
-		float newLen = 0.85f + s01(l->tailLen) * 0.4f;
+		float newLen = l->model && custom_available() ? custom_tail_len() : 0.85f + s01(l->tailLen) * 0.4f;
+		m->chairInit = false;
 		if (fabsf(newLen - m->tailLen) > 1e-4f) {
 			m->tailLen = newLen;
 			for (int i = 0; i < m->tail.n; i++) m->tail.len[i] = newLen / (TAIL_NODES - 1);
@@ -628,9 +634,12 @@ void mermaid_update(Mermaid* m, float steerYaw, float steerPitch, float thrust, 
 	}
 
 	// --- hair locks
-	{
+	if (l->model && custom_available()) custom_update(m, dt, time, ripple, flutter);
+	else {
 		float fl = s01(l->hairFloat), soft = s01(l->hairSoft);
-		float stiffBase = (0.12f + (0.018f - 0.12f) * soft) * (1.0f - 0.5f * m->tilt);
+		// Only the first couple of segments hold their shape firmly; past that the
+		// locks are nearly free, so they drift, swing and tangle in the water.
+		float stiffBase = (0.07f + (0.008f - 0.07f) * soft) * (1.0f - 0.5f * m->tilt);
 		for (int i = 0; i < m->ncards; i++) {
 			const CardDef* cd = &m->cards[i];
 			Chain* c = &m->hair[i];
@@ -639,11 +648,14 @@ void mermaid_update(Mermaid* m, float steerYaw, float steerPitch, float thrust, 
 			card_rest(m, cd, c->n, c->len[1], rest);
 			for (int j = 1; j < c->n; j++) {
 				float u = (float)j / (c->n - 1);
-				stiff[j] = stiffBase * (1.0f - 0.75f * u) + (j == 1 ? 0.5f : j == 2 ? 0.22f : 0);
+				// fringes, crown locks and short combed-back locks keep their shape near the scalp
+				float hold = cd->fringe ? 0.6f * (1 - 0.5f * u)
+				           : (cd->lat > 1.1f || cd->len < 0.25f) ? 0.55f * clampf(1 - u / 0.55f, 0, 1) : 0;
+				stiff[j] = stiffBase * (1 - u) * (1 - u) + hold + (j == 1 ? 0.5f : j == 2 ? 0.12f : 0);
 			}
 			V3 out = v3norm(v3sub(rest[0], m->headC));
-			ChainParams p = { rest, stiff, v3(0, -1.4f + 1.75f * fl, 0), water_current, 0.08f + 1.1f * ripple,
-			                  time, 0.07f, body_spheres, 10, &m->headEll, 2,
+			ChainParams p = { rest, stiff, v3(0, -1.2f + 1.5f * fl, 0), water_current, 0.25f + 1.6f * ripple,
+			                  time + cd->phase * 0.6f, 0.035f, body_spheres, 10, &m->headEll, 2,
 			                  out, flutter * (cd->cols == 1 ? 1.6f : 0.8f), 3.5f + 3.0f * flutter, cd->phase };
 			chain_step(c, rest[0], &p, dt);
 		}
@@ -736,7 +748,7 @@ static int hair_finish(const Look* l) { return l->hairShine < 33 ? FINISH_MATTE 
 
 static void draw_head(const Mermaid* m, Frame3D* f)
 {
-	enum { LAT = 20, LON = 28 };
+	enum { LAT = 18, LON = 24 };
 	const Look* l = m->look;
 	const HeadDef* h = headdef(m);
 	int fin = l->finish[FT_SKIN];
@@ -829,7 +841,7 @@ static void draw_ears(const Mermaid* m, Frame3D* f)
 
 static void draw_scalp(const Mermaid* m, Frame3D* f)
 {
-	enum { LON = 30, R = 8 };
+	enum { LON = 22, R = 6 };
 	const Look* l = m->look;
 	int mat = r3_mat(f, TEX_SCALP, MODE_MODULATE, PASS_OPAQUE, 0);
 	V3 axis[R + 1];
@@ -852,7 +864,7 @@ static void draw_scalp(const Mermaid* m, Frame3D* f)
 
 static void draw_torso(const Mermaid* m, Frame3D* f)
 {
-	enum { RINGS = 26, SIDES = 24, COLS = SIDES + 1 };
+	enum { RINGS = 20, SIDES = 18, COLS = SIDES + 1 };
 	const Look* l = m->look;
 	const FigureDef* fg = figdef(m);
 	int mat = r3_mat_masked(f, TEX_PART(m->twin, PART_TOP), MODE_OVERLAY, PASS_OPAQUE, l->skin);
@@ -900,7 +912,7 @@ static void draw_shells(const Mermaid* m, Frame3D* f)
 	const FigureDef* fg = figdef(m);
 	int mat = r3_mat(f, TEX_WHITE, MODE_MODULATE, PASS_OPAQUE, 0);
 	int fin = l->finish[FT_TOP];
-	enum { A = 6, O = 17 };
+	enum { A = 4, O = 13 };
 	for (int s = -1; s <= 1; s += 2) {
 		float thc = PI_F * 0.5f - s * 0.56f, yc = 0.366f;
 		V3 axis[A + 1];
@@ -952,7 +964,7 @@ static void draw_hand(const Mermaid* m, Frame3D* f, int mat, V3 wrist, V3 A, flo
 	for (int i = 0; i < 5; i++) pts[i] = v3madd(wrist, A, 0.016f * i);
 	// palm: flattened tube (rx across, rz through)
 	{
-		enum { SIDES = 10 };
+		enum { SIDES = 7 };
 		V3 axis[5];
 		for (int i = 0; i < 5; i++) {
 			axis[i] = pts[i];
@@ -978,7 +990,7 @@ static void draw_hand(const Mermaid* m, Frame3D* f, int mat, V3 wrist, V3 A, flo
 			d = v3norm(v3rot(d, W, -curl * (j < 4 ? 1.0f : 0.5f) * (0.8f + 0.1f * k)));
 			fp[j] = v3madd(fp[j - 1], d, LEN[k] * (j == 1 ? 0.42f : j == 2 ? 0.3f : j == 3 ? 0.22f : 0.06f));
 		}
-		r3_tube(f, mat, fp, fr, 5, P, 6, skin, fin);
+		r3_tube(f, mat, fp, fr, 5, P, 4, skin, fin);
 	}
 	// thumb
 	{
@@ -990,7 +1002,7 @@ static void draw_hand(const Mermaid* m, Frame3D* f, int mat, V3 wrist, V3 A, flo
 			d = v3norm(v3rot(d, A, 0.15f * s));
 			tp[j] = v3madd(tp[j - 1], d, j == 3 ? 0.008f : 0.024f);
 		}
-		r3_tube(f, mat, tp, tr, 4, P, 6, skin, fin);
+		r3_tube(f, mat, tp, tr, 4, P, 4, skin, fin);
 	}
 }
 
@@ -1018,7 +1030,7 @@ static void draw_arms(const Mermaid* m, Frame3D* f)
 		for (int i = 0; i < 10; i++) pts[i] = mermaid_local(m, lp[i]);
 		// smooth arm with 12 sides
 		{
-			enum { SIDES = 12 };
+			enum { SIDES = 9 };
 			V3 axis[10];
 			V3 ref = m->body.z;
 			for (int i = 0; i < 10; i++) {
@@ -1041,7 +1053,7 @@ static void draw_arms(const Mermaid* m, Frame3D* f)
 
 static void draw_tail(const Mermaid* m, Frame3D* f)
 {
-	enum { SUB = 2, SIDES = 20, COLS = SIDES + 1 };
+	enum { SUB = 2, SIDES = 16, COLS = SIDES + 1 };
 	const Look* l = m->look;
 	int fin = l->finish[FT_TAIL];
 	int mat = r3_mat(f, TEX_PART(m->twin, PART_TAIL), MODE_OVERLAY, PASS_OPAQUE, l->tail);
@@ -1317,15 +1329,26 @@ void mermaid_draw(const Mermaid* m, Frame3D* f)
 {
 	float knee = f->light.knee;
 	f->light.knee = 0.8f; // soft highlights keep skin from burning out
-	draw_tail(m, f);
-	draw_fins(m, f);
-	draw_torso(m, f);
-	draw_shells(m, f);
-	draw_arms(m, f);
-	draw_head(m, f);
-	draw_ears(m, f);
-	draw_scalp(m, f);
-	draw_hair(m, f);
-	draw_crown(m, f);
+	if (m->look->model && custom_available()) {
+		custom_draw(m, f);
+		f->light.knee = knee;
+		return;
+	}
+#ifdef TT_COUNT
+#define CNT(x) do { int n0 = f->ntri; x(m, f); printf("%s %d\n", #x, f->ntri - n0); } while (0)
+#else
+#define CNT(x) x(m, f)
+#endif
+	CNT(draw_tail);
+	CNT(draw_fins);
+	CNT(draw_torso);
+	CNT(draw_shells);
+	CNT(draw_arms);
+	CNT(draw_head);
+	CNT(draw_ears);
+	CNT(draw_scalp);
+	CNT(draw_hair);
+	CNT(draw_crown);
+#undef CNT
 	f->light.knee = knee;
 }
