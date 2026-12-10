@@ -237,6 +237,32 @@ int main(int argc, char** argv)
 			fclose(f);
 		}
 	}
+	if (argc > 2 && strcmp(argv[2], "swimside") == 0) {
+		// Swimming hard with the C-Stick, filmed from beside her, then a turn.
+		if (system("mkdir -p /tmp/tt_ocean && rm -f /tmp/tt_ocean/*") != 0) return 1;
+		game_init(&game, "/tmp/tt_ocean", 5);
+		Input in;
+		const float dt = 1.0f / 60.0f;
+		memset(&in, 0, sizeof in);
+		in.down = BTN_A;
+		game_update(&game, &in, dt);
+		Mermaid* m = &game.twins[game.sel];
+		mermaid_teleport(m, v3(-10, 2.5f, -30), 1.57f);
+		for (int fr = 0; fr < 60 * 7; fr++) {
+			float t = fr * dt;
+			memset(&in, 0, sizeof in);
+			in.cY = -1;                                  // C-Stick pushed: fast swim
+			if (t > 5.0f) in.stickX = 1.0f;              // then a sharp turn
+			game_update(&game, &in, dt);
+			V3 side = v3(cosf(m->yaw), 0, -sinf(m->yaw));
+			game.camEye = v3add(v3madd(m->pos, side, -3.6f), v3(0, 0.3f, 0));
+			game.camTarget = v3madd(m->pos, v3(sinf(m->yaw), 0, cosf(m->yaw)), -0.3f);
+			if (t >= 3.0f && fr % 3 == 0 && t < 5.0f) { char nm[16]; snprintf(nm, sizeof nm, "w%02d", (fr - 180) / 3); game_render(&game, &top, &bot); shot(out, nm); }
+			if (fr == 60 * 5 + 40) { game_render(&game, &top, &bot); shot(out, "turn"); }
+		}
+		printf("speed %.2f\n", v3len(m->vel));
+		return 0;
+	}
 	if (argc > 2 && strcmp(argv[2], "island") == 0) {
 		// Swim up to Rosewater Isle, step ashore as a princess, walk, then back to the sea.
 		if (system("mkdir -p /tmp/tt_ocean && rm -f /tmp/tt_ocean/*") != 0) return 1;
