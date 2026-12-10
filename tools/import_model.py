@@ -20,15 +20,15 @@ from PIL import Image
 
 SCALE = 2.0          # model units -> metres
 Y_HIP = 0.57         # top of the tail (model units)
-Y_NECK = 0.83        # head pivot height
+Y_NECK = 0.815       # head pivot height (the neck, below the jaw)
 Y_ROOT = 0.87        # where the hair chains leave the head
 TAIL_SEGS = 13       # must match TAIL_NODES - 1 in mermaid.h
 CHAIN_ANGLES = [-120, -80, -40, 0, 40, 80, 120]  # degrees around the head, 0 = straight back
-CHAIN_NODES = 6
+CHAIN_NODES = 9
 TEX = 512
 MAX_INF = 4
 
-B_BODY, B_HEAD, B_UP_R, B_UP_L, B_FO_R, B_FO_L, B_TAIL = 0, 1, 2, 3, 4, 5, 6
+B_BODY, B_HEAD, B_UP_R, B_UP_L, B_FO_R, B_FO_L, B_SH_R, B_SH_L, B_TAIL = 0, 1, 2, 3, 4, 5, 6, 7, 8
 B_HAIR = B_TAIL + TAIL_SEGS
 
 
@@ -88,6 +88,9 @@ def main(src, dst):
         tv[t] += 1
         hv[t] += h
     hair = (hv / np.maximum(tv, 1) >= 0.5) & (np.abs(P[:, 0]) < 0.2) & (P[:, 1] > Y_HIP)
+    # gold trim on her top is the same colour: below the head, hair only hangs behind her
+    hair &= (P[:, 1] > 0.77) | (P[:, 2] < 0.0)
+    hair &= (P[:, 1] > Y_NECK) | (P[:, 2] < 0.04)
 
     L = (P - np.array([0, Y_HIP, 0])) * SCALE  # body-local metres, hip at the origin
     loc = lambda y: (y - Y_HIP) * SCALE
@@ -97,7 +100,7 @@ def main(src, dst):
     pivot = np.array([0, loc(Y_NECK), 0.0])
     arm = P[(P[:, 1] > 0.72) & (P[:, 1] < 0.8) & (P[:, 0] > 0.15)]
     arm_y, arm_z = arm[:, 1].mean(), arm[:, 2].mean()
-    SH_X, EL_X = 0.105, 0.215
+    SH_X, EL_X = 0.08, 0.215
     shoulder = np.array([SH_X * SCALE, loc(arm_y), arm_z * SCALE])
     upper_len = (EL_X - SH_X) * SCALE
 
@@ -115,11 +118,12 @@ def main(src, dst):
     I3 = np.eye(3)
     frames[B_BODY] = (np.zeros(3), I3)
     frames[B_HEAD] = (pivot, I3)
-    for side, bu, bf in [(1, B_UP_R, B_FO_R), (-1, B_UP_L, B_FO_L)]:
+    for side, bu, bf, bs in [(1, B_UP_R, B_FO_R, B_SH_R), (-1, B_UP_L, B_FO_L, B_SH_L)]:
         A = np.array([side, 0, 0.0])
         ax = np.array([A, [0, 1, 0], [0, 0, 1.0]])
         o = shoulder * np.array([side, 1, 1])
         frames[bu] = (o, ax)
+        frames[bs] = (o, ax)  # halfway between body and upper arm, softens the shoulder
         frames[bf] = (o + A * upper_len, ax)
 
     def seg_frame(a, b, ref):
@@ -152,8 +156,11 @@ def main(src, dst):
         refs.append(out)
     chains = np.array(chains)
     for k in range(len(CHAIN_ANGLES)):
+        ref = refs[k]  # carried down the chain (parallel transport), as the game does
         for j in range(CHAIN_NODES - 1):
-            frames[B_HAIR + k * (CHAIN_NODES - 1) + j] = seg_frame(chains[k][j], chains[k][j + 1], refs[k])
+            fr = seg_frame(chains[k][j], chains[k][j + 1], ref)
+            frames[B_HAIR + k * (CHAIN_NODES - 1) + j] = fr
+            ref = fr[1][0]
 
     # --- weights
     def seg_weights(t, nseg, base):
@@ -176,7 +183,8 @@ def main(src, dst):
             if w > 1e-4:
                 ws[b] = ws.get(b, 0) + w
         if hair[v]:
-            wh = float(smooth(Y_ROOT - 0.04, Y_ROOT + 0.01, y))
+            # rigid with the head down to the nape, then handed over to the chains
+            wh = float(smooth(Y_ROOT - 0.11, Y_ROOT - 0.01, y))
             add(B_HEAD, wh)
             if wh < 1:
                 a = ang[v]
@@ -201,16 +209,37 @@ def main(src, dst):
             t = min(max((Y_HIP - y) / (Y_HIP / TAIL_SEGS), 0), TAIL_SEGS)
             for b, w in seg_weights(t, TAIL_SEGS, B_TAIL):
                 add(b, (1 - wb) * w)
-        elif abs(x) > 0.09 and 0.715 < y < 0.84:
-            r = abs(x)
-            wu = float(smooth(0.09, 0.125, r))
-            wf = float(smooth(EL_X - 0.02, EL_X + 0.02, r))
-            up, fo = (B_UP_R, B_FO_R) if x > 0 else (B_UP_L, B_FO_L)
-            add(B_BODY, 1 - wu)
-            add(up, wu * (1 - wf))
-            add(fo, wu * wf)
+        elif 0.69 < y < 0.84 and not (y > Y_NECK - 0.03 and abs(x) < 0.07):
+            # shoulders and arms: weight by distance to each bone's surface
+            # (torso as an elliptic cylinder, arm bones as capsules), so the
+            # skin bends round the shoulder instead of being cut at a line
+            side = 1 if x > 0 else -1
+            up, fo, sh = (B_UP_R, B_FO_R, B_SH_R) if x > 0 else (B_UP_L, B_FO_L, B_SH_L)
+            q = np.array([abs(x), y, z])
+            d_body = (np.hypot(abs(x) / 0.085, (z - 0.02) / 0.065) - 1) * 0.07
+            J = np.array([SH_X, arm_y, arm_z]); E = np.array([EL_X, arm_y, arm_z]); Hn = np.array([0.38, arm_y, arm_z])
+
+            def seg(a, b, r):
+                t = np.clip(np.dot(q - a, b - a) / np.dot(b - a, b - a), 0, 1)
+                return np.linalg.norm(q - (a + (b - a) * t)) - r
+            d_up = seg(J, E, 0.03)
+            d_fo = seg(E, Hn, 0.026)
+            if abs(x) < SH_X - 0.01:
+                d_up += (SH_X - 0.01 - abs(x)) * 3  # inside the chest: keep it on the body
+            cand = [(B_BODY, d_body), (up, d_up), (fo, d_fo)]
+            cand = [(b, 1.0 / max(dd, 0.004) ** 4) for b, dd in cand]
+            cand.sort(key=lambda kv: -kv[1])
+            cand = cand[:2]
+            tot = sum(w for _, w in cand)
+            wd = {b: w / tot for b, w in cand}
+            wb, wu = wd.get(B_BODY, 0), wd.get(up, 0)
+            half = 2 * min(wb, wu)  # body-to-arm blends go through the halfway bone
+            add(B_BODY, wb - half / 2)
+            add(sh, half)
+            add(up, wu - half / 2)
+            add(fo, wd.get(fo, 0))
         else:
-            wh = float(smooth(Y_NECK - 0.02, Y_NECK + 0.02, y))
+            wh = float(smooth(Y_NECK - 0.02, Y_NECK + 0.008, y))
             add(B_HEAD, wh)
             add(B_BODY, 1 - wh)
         top = sorted(ws.items(), key=lambda kv: -kv[1])[:MAX_INF]
@@ -247,7 +276,7 @@ def main(src, dst):
     params = [tl, pivot[1], pivot[2], shoulder[0], shoulder[1], shoulder[2], upper_len,
               hc[1] - pivot[1], hc[2] - pivot[2], hr[0], hr[1], hr[2], 0, 0, 0, 0]
     out = bytearray()
-    out += b'TTM1'
+    out += b'TTM2'
     out += struct.pack('<8I', nv, len(I), TEX, TEX, len(CHAIN_ANGLES), CHAIN_NODES, len(spheres), TAIL_SEGS)
     out += struct.pack('<16f', *params)
     for v in range(nv):
