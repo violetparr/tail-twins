@@ -888,6 +888,9 @@ void game_update(Game* g, const Input* in, float dt)
 
 	Mermaid* m = &g->twins[g->sel];
 	float thrust = g->swimMode && (in->held & BTN_A) ? ((in->held & BTN_Y) ? 2.1f : 1.0f) : 0.0f;
+	// the C-Stick swims her faster the further it's pushed, A or not
+	float cmag = clampf(sqrtf(in->cX * in->cX + in->cY * in->cY), 0, 1);
+	if (g->swimMode && cmag > 0) thrust = fmaxf(thrust, 0.6f + 1.9f * cmag);
 	float sy = g->swimMode ? in->stickX : 0, sp = g->swimMode ? -in->stickY : 0;
 	if (g->wave > 0) g->wave = fmaxf(0, g->wave - dt * 0.7f);
 	m->partTarget = g->group == GROUP_PAINT && g->tab == TAB_TOP && g->paintBack ? 1.0f : 0.0f;
@@ -905,8 +908,8 @@ void game_update(Game* g, const Input* in, float dt)
 			g->toastT = 2.5f;
 		} else if (m->onLand) {
 			// tank controls, like swimming: the Circle Pad turns her and walks
-			float run = (in->held & BTN_Y) ? 3.6f : 2.0f;
-			float want = fmaxf(0, -in->stickY) * run;
+			float run = (in->held & BTN_Y) || cmag > 0.5f ? 3.6f : 2.0f;
+			float want = fmaxf(fmaxf(0, -in->stickY), cmag) * run;
 			if (in->held & BTN_A) want = fmaxf(want, run);
 			m->yaw -= in->stickX * 2.4f * dt;
 			m->walkSpeed += (want - m->walkSpeed) * (1 - expf(-6.0f * dt));

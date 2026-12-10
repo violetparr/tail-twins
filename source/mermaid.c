@@ -168,8 +168,8 @@ static void update_frames(Mermaid* m)
 	V3 H = v3(sinf(m->yaw), 0, cosf(m->yaw));
 	V3 Y = v3(0, 1, 0);
 	V3 X = v3cross(Y, H);
-	float a = m->tilt * (PI_F * 0.5f - m->pitch);
-	float sway = fsin(m->t * 0.6f + m->phase) * (0.01f + 0.05f * s01(l->sway)) * (1 - m->tilt);
+	float a = m->tilt * (PI_F * 0.5f - m->pitch) + m->undul;
+	float sway = fsin(m->t * 0.6f + m->phase) * (0.01f + 0.05f * s01(l->sway)) * (1 - m->tilt) + m->bank;
 	m->body.x = X;
 	m->body.y = v3rot(Y, X, a);
 	m->body.z = v3rot(H, X, a);
@@ -546,6 +546,10 @@ void mermaid_update(Mermaid* m, float steerYaw, float steerPitch, float thrust, 
 		if (!m->openWater && m->pos.y > 2.4f) m->vel.y -= (m->pos.y - 2.4f) * 8 * dt;
 		float tiltTarget = clampf(0.45f + speed * 0.9f + thrust * 0.3f, 0, 1);
 		m->tilt += (tiltTarget - m->tilt) * (1 - expf(-2.5f * dt));
+		// lean into turns, and rise and dip with each stroke like a dolphin
+		float bankT = clampf(-steerYaw * (0.25f + 0.35f * m->swim), -0.5f, 0.5f);
+		m->bank += (bankT - m->bank) * (1 - expf(-3.0f * dt));
+		m->vel = v3madd(m->vel, v3cross(m->body.x, dir), fcos(m->kickPhase - 0.4f) * 0.9f * m->swim * dt);
 	} else {
 		V3 to = v3sub(studioPos, m->pos);
 		m->vel = v3madd(m->vel, to, 6.0f * dt);
@@ -560,6 +564,10 @@ void mermaid_update(Mermaid* m, float steerYaw, float steerPitch, float thrust, 
 	float effort = clampf(speed * 0.9f + thrust * 0.6f, 0, 1);
 	m->swim += (effort - m->swim) * (1 - expf(-3.0f * dt));
 	m->kickPhase += (1.4f + 4.5f * m->swim) * dt;
+	if (!swimMode || m->onLand) m->bank *= expf(-4.0f * dt);
+	// a wave rolls through her whole body: chest, hips, then down the tail
+	float undT = m->onLand ? 0 : (0.2f * m->swim + 0.035f * (1 - m->swim)) * fsin(m->kickPhase + 1.1f);
+	m->undul += (undT - m->undul) * (1 - expf(-10.0f * dt));
 	update_frames(m);
 	update_spheres(m);
 
@@ -569,13 +577,14 @@ void mermaid_update(Mermaid* m, float steerYaw, float steerPitch, float thrust, 
 		float stiff[CHAIN_MAX];
 		int n = m->tail.n;
 		float seg = m->tailLen / (n - 1);
-		float amp = (0.03f + 0.14f * s01(l->sway)) * (1 - m->swim) + 0.36f * m->swim;
+		float amp = (0.03f + 0.14f * s01(l->sway)) * (1 - m->swim) + 0.42f * m->swim;
 		V3 down = v3mul(m->body.y, -1);
 		rest[0] = m->pos;
 		for (int i = 1; i < n; i++) {
 			float u = (float)i / (n - 1);
 			float curl = (0.2f * u - 0.6f * u * u) * (1 - m->tilt);
-			float wave = amp * fsin(m->kickPhase - i * 0.5f) * (0.15f + 0.85f * u);
+			// the kick starts high in the tail and grows toward the fluke
+			float wave = amp * fsin(m->kickPhase - i * 0.55f) * (0.45f + 0.55f * u);
 			rest[i] = v3madd(rest[i - 1], v3rot(down, m->body.x, curl + wave), seg);
 			stiff[i] = 0.45f + (0.1f - 0.45f) * u;
 		}

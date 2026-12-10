@@ -179,6 +179,14 @@ static void arm_dirs(const Mermaid* m, float s, V3* d1, V3* d2)
 	float a1 = (0.13f + 0.04f * fsin(t * 1.1f + s)) * (1 - k) + 0.1f * k;
 	float f1 = (0.1f + 0.06f * fsin(t * 0.9f + s * 0.5f)) * (1 - k) - 0.12f * k;
 	float e = (0.35f + 0.12f * fsin(t * 1.3f + s)) * (1 - k) + 0.1f * k;
+	if (!m->onLand) {
+		// swimming strokes: the arms sweep out and back in time with her kicks,
+		// and float more freely when she drifts
+		float sw = m->swim, ph = m->kickPhase * 0.5f;
+		a1 += sw * (0.25f + 0.25f * fsin(ph + s * 0.3f)) + (1 - sw) * 0.05f * fsin(t * 0.8f + s * 2);
+		f1 += sw * 0.45f * fsin(ph + 1.2f) + (1 - sw) * 0.08f * fsin(t * 0.6f + s);
+		e += sw * 0.35f * (0.5f + 0.5f * fsin(ph + 2.4f));
+	}
 	if (m->onLand) { // arms swing opposite her steps
 		float w = clampf(m->walkSpeed / 2.0f, 0, 1);
 		f1 += fsin(m->walkPhase) * s * 0.35f * w;

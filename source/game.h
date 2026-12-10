@@ -15,6 +15,7 @@ enum {
 
 typedef struct {
 	float stickX, stickY;   // -1..1, +y = down
+	float cX, cY;           // New 3DS C-Stick, same range (0 on older models)
 	bool touch, touchDown;  // held / pressed this frame
 	int tx, ty;             // bottom-screen touch position
 	uint32_t down, held;    // BTN_ flags

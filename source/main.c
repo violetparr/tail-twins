@@ -251,6 +251,10 @@ static Input read_input(void)
 	hidCircleRead(&cp);
 	float sx = cp.dx / 150.0f, sy = -cp.dy / 150.0f;
 	if (sx * sx + sy * sy > 0.012f) { in.stickX = clampf(sx, -1, 1); in.stickY = clampf(sy, -1, 1); }
+	circlePosition cs;
+	hidCstickRead(&cs);
+	float cx = cs.dx / 140.0f, cy = -cs.dy / 140.0f;
+	if (cx * cx + cy * cy > 0.02f) { in.cX = clampf(cx, -1, 1); in.cY = clampf(cy, -1, 1); }
 	if (held & KEY_TOUCH) {
 		touchPosition tp;
 		hidTouchRead(&tp);

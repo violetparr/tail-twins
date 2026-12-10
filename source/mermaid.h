@@ -61,6 +61,7 @@ typedef struct {
 	bool onLand;          // walking on an island as a princess (the game moves her)
 	float legT;           // 0 mermaid .. 1 princess (she changes form at 0.5)
 	float walkPhase, walkSpeed;
+	float undul, bank;    // body wave (pitch) and lean into turns while swimming
 	uint8_t chairModel;   // which imported model her hair chains belong to
 	uint32_t key;
 } Mermaid;
