@@ -13,6 +13,13 @@
 #define G_Y    "\xEE\x80\x83"
 #define G_CPAD "\xEE\x81\xB7"
 
+static float wrap_pi(float a)
+{
+	while (a > 3.14159265f) a -= 6.2831853f;
+	while (a < -3.14159265f) a += 6.2831853f;
+	return a;
+}
+
 static const V3 STUDIO_POS = { 0.0f, 0.38f, 0.0f };
 static const char* const PART_FILES[PARTS] = { "face", "top", "tail", "fins", "locks" };
 static const char* const TAB_NAMES[TAB_COUNT] = { "Face", "Top", "Tail", "Fins", "Locks", "Hair", "Body", "Shine", "Water" };
@@ -668,9 +675,9 @@ static void draw_ocean_ui(Game* g, DrawList* dl)
 	if (m->onLand) snprintf(s, sizeof s, "On land");
 	else snprintf(s, sizeof s, "Depth %.0f m", fmaxf(0, OCEAN_SURFACE - m->pos.y));
 	dl_text(dl, 264, 84, 0.36f, UI_DIM, TXT_CENTER | TXT_VCENTER, s);
-	static const char* const HELP[5] = { G_CPAD " steer", "Hold " G_A " swim", "+ " G_Y " dash", G_B " go home", "L / R  twin" };
-	static const char* const WALK[5] = { G_CPAD " walk & turn", "or hold " G_A, "+ " G_Y " run", "Into the sea:", "   tail again!" };
-	for (int i = 0; i < (custom_available() ? 4 : 5); i++) dl_text(dl, 216, 112 + i * 16, 0.36f, UI_DIM, TXT_VCENTER, m->onLand ? WALK[i] : HELP[i]);
+	static const char* const HELP[5] = { G_CPAD " swim, + " G_Y " dash", G_A " up   " G_B " down", "C-Stick / L R  camera", G_X " go home", "" };
+	static const char* const WALK[5] = { G_CPAD " walk, + " G_Y " run", "C-Stick / L R  camera", G_X " go home", "Into the sea:", "   tail again!" };
+	for (int i = 0; i < 4; i++) dl_text(dl, 216, 112 + i * 16, 0.36f, UI_DIM, TXT_VCENTER, m->onLand ? WALK[i] : HELP[i]);
 	if (m->onLand) dl_text(dl, 216, 176, 0.36f, UI_DIM, TXT_VCENTER, WALK[4]);
 	else if (custom_land_available()) dl_text(dl, 216, 176, 0.32f, UI_DIM, TXT_VCENTER, "Swim to an island!");
 	dl_text(dl, 264, 206, 0.32f, col_alpha(UI_PINK, 0.9f), TXT_CENTER | TXT_VCENTER, "Find all the pearls!");
@@ -716,7 +723,7 @@ static void ui_run(Game* g, DrawList* dl, const Input* in)
 	if (!single && ui_button(&ui, 184, 3, 48, 18, "Style", g->group == GROUP_STYLE) && g->group != GROUP_STYLE) {
 		g->group = GROUP_STYLE; g->tab = TAB_HAIR; g->camYaw = 0;
 	}
-	if (ui_button(&ui, 236, 3, 80, 18, g->swimMode ? G_B " Home" : G_A " Swim", g->swimMode)) set_swim(g, !g->swimMode);
+	if (ui_button(&ui, 236, 3, 80, 18, g->swimMode ? G_X " Home" : G_A " Swim", g->swimMode)) set_swim(g, !g->swimMode);
 
 	if (g->swimMode) {
 		if (dl) draw_ocean_ui(g, dl);
@@ -778,6 +785,8 @@ static void set_swim(Game* g, bool on)
 		float yaw;
 		V3 p = ocean_spawn(&yaw);
 		mermaid_teleport(m, p, yaw);
+		g->ocYaw = yaw;
+		g->ocPitch = 0;
 		m->openWater = true;
 		m->onLand = false;
 		m->legT = 0;
@@ -813,14 +822,24 @@ static void update_camera(Game* g, const Input* in, float dt)
 {
 	Mermaid* m = &g->twins[g->sel];
 	V3 focus, eyeT;
-	if (g->swimMode && m->onLand) {
-		V3 H = v3(sinf(m->yaw), 0, cosf(m->yaw));
-		focus = v3add(v3madd(m->pos, H, 0.8f), v3(0, 0.3f, 0));
-		eyeT = v3add(v3madd(m->pos, H, -3.4f), v3(0, 1.3f, 0));
-	} else if (g->swimMode) {
-		V3 H = v3(sinf(m->yaw), 0, cosf(m->yaw));
-		focus = v3add(v3madd(m->pos, H, 1.4f), v3(0, 0.25f, 0));
-		eyeT = v3add(v3madd(m->pos, H, -3.3f), v3(0, 1.15f, 0));
+	if (g->swimMode) {
+		// orbit with the C-Stick, or L / R
+		float turn = in->cX + ((in->held & BTN_R) ? 1.0f : 0.0f) - ((in->held & BTN_L) ? 1.0f : 0.0f);
+		turn = clampf(turn, -1, 1);
+		g->ocYaw -= turn * 2.0f * dt;
+		g->ocPitch = clampf(g->ocPitch + in->cY * 1.3f * dt, -0.55f, 1.0f); // push up to look up
+		// while she swims away from the camera it drifts round behind her;
+		// it stays put when she turns to face it
+		float fwd = -in->stickY;
+		if (fabsf(turn) < 0.05f && fwd > 0.3f && !(in->held & (BTN_L | BTN_R)))
+			g->ocYaw += wrap_pi(m->yaw - g->ocYaw) * (1 - expf(-0.9f * fwd * dt));
+		g->ocYaw = wrap_pi(g->ocYaw);
+		V3 F = v3(sinf(g->ocYaw), 0, cosf(g->ocYaw));
+		float dist = m->onLand ? 3.6f : 3.5f;
+		float py = (m->onLand ? 0.30f : 0.18f) + g->ocPitch;
+		focus = v3add(m->pos, v3(0, m->onLand ? 0.35f : 0.25f, 0));
+		focus = v3madd(focus, F, 0.5f);
+		eyeT = v3add(v3madd(focus, F, -dist * cosf(py)), v3(0, dist * sinf(py), 0));
 	} else {
 		float dist, yawT = 0;
 		float S = 0.26f + g->looks[g->sel].finSize / 100.0f * 0.34f;
@@ -843,7 +862,8 @@ static void update_camera(Game* g, const Input* in, float dt)
 		while (dyaw > PI_F) dyaw -= TAU_F;
 		while (dyaw < -PI_F) dyaw += TAU_F;
 		g->tabYaw += dyaw * (1 - expf(-4.0f * dt));
-		g->camYaw += in->stickX * 1.8f * dt;
+		float lr = custom_available() ? ((in->held & BTN_R) ? 1.0f : 0.0f) - ((in->held & BTN_L) ? 1.0f : 0.0f) : 0.0f;
+		g->camYaw += clampf(in->stickX + in->cX + lr, -1, 1) * 1.8f * dt;
 		g->camPitch = clampf(g->camPitch - in->stickY * 1.3f * dt, -0.8f, 1.0f);
 		float yaw = g->tabYaw + g->camYaw, py = g->camPitch + 0.06f;
 		eyeT = v3add(focus, v3mul(v3(sinf(yaw) * cosf(py), sinf(py), cosf(yaw) * cosf(py)), dist));
@@ -869,11 +889,18 @@ static void update_camera(Game* g, const Input* in, float dt)
 void game_update(Game* g, const Input* in, float dt)
 {
 	g->time += dt;
-	if (in->down & BTN_L) select_twin(g, 0);
-	if (in->down & BTN_R) select_twin(g, 1);
+	// out in the sea, L and R turn the camera; in the studio they pick a twin
+	if (!g->swimMode && (in->down & BTN_L)) select_twin(g, 0);
+	if (!g->swimMode && (in->down & BTN_R)) select_twin(g, 1);
 	if (in->down & BTN_SELECT) g->showFps = !g->showFps;
 	if (!g->swimMode && (in->down & BTN_A)) set_swim(g, true);
-	else if (g->swimMode && (in->down & BTN_B)) set_swim(g, false);
+	else if (g->swimMode && (in->down & BTN_X)) {
+		set_swim(g, false);
+		static Input home;   // the same press mustn't also undo a paint stroke
+		home = *in;
+		home.down &= ~(uint32_t)BTN_X;
+		in = &home;
+	}
 	if (!in->touch) g->activeSlider = -1;
 
 	ui_run(g, NULL, in);
@@ -887,11 +914,36 @@ void game_update(Game* g, const Input* in, float dt)
 	}
 
 	Mermaid* m = &g->twins[g->sel];
-	float thrust = g->swimMode && (in->held & BTN_A) ? ((in->held & BTN_Y) ? 2.1f : 1.0f) : 0.0f;
-	// the C-Stick swims her faster the further it's pushed, A or not
-	float cmag = clampf(sqrtf(in->cX * in->cX + in->cY * in->cY), 0, 1);
-	if (g->swimMode && cmag > 0) thrust = fmaxf(thrust, 0.6f + 1.9f * cmag);
-	float sy = g->swimMode ? in->stickX : 0, sp = g->swimMode ? -in->stickY : 0;
+	// Out in the sea the Circle Pad moves her relative to the camera: push up
+	// and she swims away from it, push down and she turns round to face it.
+	// A rises, B dives, Y dashes. The C-Stick (or L / R) turns the camera.
+	float thrust = 0, sy = 0, sp = 0;
+	float smag = clampf(sqrtf(in->stickX * in->stickX + in->stickY * in->stickY), 0, 1);
+	float wantYaw = m->yaw, face = 1;
+	if (smag > 0.15f) {
+		float fx = sinf(g->ocYaw), fz = cosf(g->ocYaw);   // camera forward
+		float rx = -fz, rz = fx;                          // camera right
+		float f = -in->stickY, r = in->stickX;             // stick up is negative
+		wantYaw = atan2f(fx * f + rx * r, fz * f + rz * r);
+		face = cosf(wrap_pi(wantYaw - m->yaw));            // 1 = already facing that way
+	}
+	float upDown = ((in->held & BTN_A) ? 1.0f : 0.0f) - ((in->held & BTN_B) ? 1.0f : 0.0f);
+	if (g->swimMode && !m->onLand) {
+		if (smag > 0.15f) {
+			sy = clampf(-wrap_pi(wantYaw - m->yaw) * 2.2f, -1.4f, 1.4f);
+			// turn first, then swim: a gentle push turns her round on the spot
+			thrust = smag * (0.2f + 0.8f * clampf(face, 0, 1));
+		}
+		float pitchT = upDown * (smag > 0.15f ? 0.75f : 1.0f);
+		// swimming toward the camera she lifts her head, so you see her face
+		if (upDown == 0) pitchT += 0.35f * clampf(-cosf(wrap_pi(m->yaw - g->ocYaw)), 0, 1);
+		sp = clampf((pitchT - m->pitch) * 2.5f, -1, 1);
+		if (upDown != 0) {
+			thrust = fmaxf(thrust, 0.55f);
+			m->vel.y += upDown * 1.6f * dt;                // a straight rise or dive, even standing still
+		}
+		if ((in->held & BTN_Y) && thrust > 0) thrust *= 2.1f;
+	}
 	if (g->wave > 0) g->wave = fmaxf(0, g->wave - dt * 0.7f);
 	m->partTarget = g->group == GROUP_PAINT && g->tab == TAB_TOP && g->paintBack ? 1.0f : 0.0f;
 	if (g->swimMode && custom_land_available()) {
@@ -907,11 +959,10 @@ void game_update(Game* g, const Input* in, float dt)
 			snprintf(g->toast, sizeof(g->toast), "%s", ISLANDS[is].name);
 			g->toastT = 2.5f;
 		} else if (m->onLand) {
-			// tank controls, like swimming: the Circle Pad turns her and walks
-			float run = (in->held & BTN_Y) || cmag > 0.5f ? 3.6f : 2.0f;
-			float want = fmaxf(fmaxf(0, -in->stickY), cmag) * run;
-			if (in->held & BTN_A) want = fmaxf(want, run);
-			m->yaw -= in->stickX * 2.4f * dt;
+			// the Circle Pad walks her relative to the camera, like swimming
+			float run = (in->held & BTN_Y) ? 3.6f : 2.0f;
+			float want = smag > 0.15f ? smag * run * clampf(face, 0.1f, 1) : 0;
+			if (smag > 0.15f) m->yaw += wrap_pi(wantYaw - m->yaw) * (1 - expf(-8.0f * dt));
 			m->walkSpeed += (want - m->walkSpeed) * (1 - expf(-6.0f * dt));
 			m->walkPhase += m->walkSpeed * 3.4f * dt;
 			V3 H = v3(sinf(m->yaw), 0, cosf(m->yaw));

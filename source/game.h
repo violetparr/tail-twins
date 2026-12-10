@@ -57,6 +57,7 @@ typedef struct {
 	float camYaw, camPitch, camZoom, tabYaw;
 	V3 camTarget, camEye;
 	bool camInit;
+	float ocYaw, ocPitch;   // out in the ocean: the way the camera looks, and how high it sits
 
 	// world
 	Bubble bubbles[MAX_BUBBLES];
