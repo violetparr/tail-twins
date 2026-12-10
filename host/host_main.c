@@ -225,16 +225,54 @@ int main(int argc, char** argv)
 	const char* out = argc > 1 ? argv[1] : "frames";
 	{
 		// the bundled model, as the 3DS build links it in
-		static uint8_t* blob;
-		FILE* f = fopen("data/custom_model.bin", "rb");
-		if (f) {
+		static const char* const FILES[2] = { "data/custom_model.bin", "data/princess_model.bin" };
+		for (int k = 0; k < 2; k++) {
+			FILE* f = fopen(FILES[k], "rb");
+			if (!f) continue;
 			fseek(f, 0, SEEK_END);
 			long n = ftell(f);
 			fseek(f, 0, SEEK_SET);
-			blob = malloc((size_t)n);
+			uint8_t* blob = malloc((size_t)n);
 			if (blob && fread(blob, 1, (size_t)n, f) == (size_t)n) custom_set_blob(blob, (size_t)n);
 			fclose(f);
 		}
+	}
+	if (argc > 2 && strcmp(argv[2], "island") == 0) {
+		// Swim up to Rosewater Isle, step ashore as a princess, walk, then back to the sea.
+		if (system("mkdir -p /tmp/tt_ocean && rm -f /tmp/tt_ocean/*") != 0) return 1;
+		game_init(&game, "/tmp/tt_ocean", 5);
+		Input in;
+		const float dt = 1.0f / 60.0f;
+		memset(&in, 0, sizeof in);
+		in.down = BTN_A;
+		game_update(&game, &in, dt);
+		Mermaid* m = &game.twins[game.sel];
+		mermaid_teleport(m, v3(14, OCEAN_SURFACE - 0.9f, -6), 0);
+		game.camInit = false;
+		double cpuMs = 0; int frames = 0;
+		for (int fr = 0; fr < 60 * 26; fr++) {
+			float t = fr * dt;
+			memset(&in, 0, sizeof in);
+			if (t < 14) in.held = BTN_A;                       // swim in, then walk on
+			if (t > 9 && t < 10.2f) in.stickX = 0.5f;          // stroll round the castle
+			if (t >= 14 && t < 15.5f) in.stickX = 1.0f;        // turn back to the sea
+			if (t >= 15.5f) { in.held = BTN_A; in.stickY = 0; }
+			struct timespec t0, t1;
+			clock_gettime(CLOCK_MONOTONIC, &t0);
+			game_update(&game, &in, dt);
+			game_render(&game, &top, &bot);
+			clock_gettime(CLOCK_MONOTONIC, &t1);
+			cpuMs += (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+			frames++;
+			if (fr % 60 == 0) {
+				char nm[16];
+				snprintf(nm, sizeof nm, "i%02d", fr / 60);
+				shot(out, nm);
+				printf("t=%2.0f pos %.1f %.1f %.1f land %d legT %.2f tris %d\n", t, m->pos.x, m->pos.y, m->pos.z, m->onLand, m->legT, top.ntri);
+			}
+		}
+		printf("island: %.2f ms/frame\n", cpuMs / frames);
+		return 0;
 	}
 	if (argc > 2 && strcmp(argv[2], "ocean") == 0) {
 		// A tour of the open ocean: each region, plus picking up a pearl.
