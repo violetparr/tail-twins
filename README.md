@@ -23,6 +23,13 @@ A 3D homebrew game for the Nintendo 3DS about two mermaid princess sisters, Cora
 - **Water sliders:** Ripple, Flutter, Float, Hair flow, Fin flow, Sway, and a *Make a wave* button.
 - Saves from build 0.2 carry over: names, styles, colours, and your face and tail paintings. Fins start fresh because they are now drawn freely.
 
+**Build 0.8: prettier swimming**
+- A wave now rolls through her whole body as she swims: her chest and hips rise and dip, then the kick runs down the tail. That moves her hair and fluke more.
+- The kick starts higher up the tail, so the upper tail flicks as well as the fluke.
+- She leans into her turns.
+- Her arms sweep in strokes, in time with her kicks, and drift more when she floats.
+- On a New 3DS, the **C-Stick** swims her faster the further you push it (on land, it makes her run).
+
 **Build 0.7: islands, and a princess on land**
 - There are four islands above the waves:
   - **Rosewater Isle**, with a little castle, near home.
