@@ -535,10 +535,10 @@ void mermaid_update(Mermaid* m, float steerYaw, float steerPitch, float thrust, 
 		V3 dir = v3(sinf(m->yaw) * cosf(m->pitch), sinf(m->pitch), cosf(m->yaw) * cosf(m->pitch));
 		m->vel = v3madd(m->vel, dir, thrust * 3.2f * dt);
 		m->vel = v3mul(m->vel, expf(-1.4f * dt));
-		float r = sqrtf(m->pos.x * m->pos.x + m->pos.z * m->pos.z);
+		float r = m->openWater ? 0 : sqrtf(m->pos.x * m->pos.x + m->pos.z * m->pos.z);
 		if (r > 4.4f) m->vel = v3madd(m->vel, v3(m->pos.x / r, 0, m->pos.z / r), -(r - 4.4f) * 8 * dt);
-		if (m->pos.y < -0.5f) m->vel.y += (-0.5f - m->pos.y) * 8 * dt;
-		if (m->pos.y > 2.4f) m->vel.y -= (m->pos.y - 2.4f) * 8 * dt;
+		if (!m->openWater && m->pos.y < -0.5f) m->vel.y += (-0.5f - m->pos.y) * 8 * dt;
+		if (!m->openWater && m->pos.y > 2.4f) m->vel.y -= (m->pos.y - 2.4f) * 8 * dt;
 		float tiltTarget = clampf(0.45f + speed * 0.9f + thrust * 0.3f, 0, 1);
 		m->tilt += (tiltTarget - m->tilt) * (1 - expf(-2.5f * dt));
 	} else {
@@ -575,7 +575,7 @@ void mermaid_update(Mermaid* m, float steerYaw, float steerPitch, float thrust, 
 			stiff[i] = 0.45f + (0.1f - 0.45f) * u;
 		}
 		ChainParams p = { rest, stiff, v3(0, 0, 0), water_current, 0.05f + 0.35f * ripple, time, 0.06f, NULL, 0, NULL, 2,
-		                  m->body.x, 0, 0, 0 };
+		                  m->body.x, 0, 0, 0, 0 };
 		chain_step(&m->tail, m->pos, &p, dt);
 	}
 
@@ -656,7 +656,7 @@ void mermaid_update(Mermaid* m, float steerYaw, float steerPitch, float thrust, 
 			V3 out = v3norm(v3sub(rest[0], m->headC));
 			ChainParams p = { rest, stiff, v3(0, -1.2f + 1.5f * fl, 0), water_current, 0.25f + 1.6f * ripple,
 			                  time + cd->phase * 0.6f, 0.035f, body_spheres, 10, &m->headEll, 2,
-			                  out, flutter * (cd->cols == 1 ? 1.6f : 0.8f), 3.5f + 3.0f * flutter, cd->phase };
+			                  out, flutter * (cd->cols == 1 ? 1.6f : 0.8f), 3.5f + 3.0f * flutter, cd->phase, 0 };
 			chain_step(c, rest[0], &p, dt);
 		}
 		if (m->hasBraid) {
@@ -678,7 +678,7 @@ void mermaid_update(Mermaid* m, float steerYaw, float steerPitch, float thrust, 
 				stiff[j] = 0.12f * (1 - 0.6f * (float)j / m->braid.n) * (1.0f - 0.6f * soft);
 			}
 			ChainParams p = { rest, stiff, v3(0, -1.0f + fl, 0), water_current, 0.05f + 0.6f * ripple, time, 0.07f,
-			                  body_spheres, 10, &m->headEll, 2, m->body.x, flutter * 0.3f, 2.5f, 0 };
+			                  body_spheres, 10, &m->headEll, 2, m->body.x, flutter * 0.3f, 2.5f, 0, 0 };
 			chain_step(&m->braid, root, &p, dt);
 		}
 	}
@@ -1351,4 +1351,27 @@ void mermaid_draw(const Mermaid* m, Frame3D* f)
 	CNT(draw_crown);
 #undef CNT
 	f->light.knee = knee;
+}
+
+static void shift_chain(Chain* c, V3 d)
+{
+	for (int i = 0; i < c->n; i++) { c->p[i] = v3add(c->p[i], d); c->o[i] = v3add(c->o[i], d); }
+}
+
+void mermaid_teleport(Mermaid* m, V3 pos, float yaw)
+{
+	V3 d = v3sub(pos, m->pos);
+	m->pos = pos;
+	m->vel = v3(0, 0, 0);
+	shift_chain(&m->tail, d);
+	for (int i = 0; i < m->ncards; i++) shift_chain(&m->hair[i], d);
+	shift_chain(&m->braid, d);
+	for (int k = 0; k < 8; k++) shift_chain(&m->chair[k], d);
+	for (int i = 0; i < FIN_N * FIN_N; i++) { m->finP[i] = v3add(m->finP[i], d); m->finO[i] = v3add(m->finO[i], d); }
+	for (int s = 0; s < 2; s++)
+		for (int i = 0; i < FR_N * FR_N; i++) { m->frP[s][i] = v3add(m->frP[s][i], d); m->frO[s][i] = v3add(m->frO[s][i], d); }
+	m->tipP = v3add(m->tipP, d);
+	m->headC = v3add(m->headC, d);
+	m->yaw = yaw;
+	m->pitch = 0;
 }

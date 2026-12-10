@@ -57,6 +57,7 @@ typedef struct {
 	bool hasBraid;
 	Chain chair[8];       // hair chains of the imported model
 	bool chairInit;
+	bool openWater;       // swimming in the ocean: the game keeps her in bounds, not the grotto
 	uint32_t key;
 } Mermaid;
 
@@ -66,6 +67,8 @@ void mermaid_update(Mermaid* m, float steerYaw, float steerPitch, float thrust, 
 void mermaid_draw(const Mermaid* m, Frame3D* f);
 
 V3 mermaid_local(const Mermaid* m, V3 l);
+// Move her and everything that trails behind her (hair, tail, fins) at once.
+void mermaid_teleport(Mermaid* m, V3 pos, float yaw);
 V3 mermaid_tail_point(const Mermaid* m, float u);
 
 // Shared with the paint screens so their guides match the model.

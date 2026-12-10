@@ -45,7 +45,7 @@ void world_bubbles(Game* g, V3 at, int count, float spread)
 void world_update(Game* g, float dt)
 {
 	float t = g->time;
-	for (int i = 0; i < NUM_KELP; i++) {
+	for (int i = 0; i < NUM_KELP && !g->swimMode; i++) {
 		Chain* c = &g->kelp[i];
 		V3 rest[CHAIN_MAX];
 		float stiff[CHAIN_MAX];
@@ -54,11 +54,11 @@ void world_update(Game* g, float dt)
 			rest[k] = v3madd(rest[k - 1], v3(0, 1, 0), c->len[k]);
 			stiff[k] = 0.02f;
 		}
-		ChainParams p = { rest, stiff, v3(0, 1.5f, 0), water_current, 1.2f, t, 0.05f, NULL, 0, NULL, 1, v3(0, 0, 0), 0, 0, 0 };
+		ChainParams p = { rest, stiff, v3(0, 1.5f, 0), water_current, 1.2f, t, 0.05f, NULL, 0, NULL, 1, v3(0, 0, 0), 0, 0, 0, 0 };
 		chain_step(c, c->p[0], &p, dt);
 	}
 	g->bubbleT -= dt;
-	if (g->bubbleT <= 0) {
+	if (g->bubbleT <= 0 && !g->swimMode) {
 		static const float VX[4] = { -1.6f, 1.9f, -2.6f, 0.0f }, VZ[4] = { -0.9f, -0.5f, 1.4f, -1.55f };
 		int k = (int)(rng_next(&g->rng) % 4);
 		world_bubbles(g, v3(VX[k], FLOOR_Y + 0.05f, VZ[k]), 1 + (int)(rng_next(&g->rng) % 3), 0.08f);
@@ -69,12 +69,19 @@ void world_update(Game* g, float dt)
 		b->wob += dt * 4;
 		b->p.y += b->vy * dt;
 		b->p.x += fsin(b->wob) * 0.12f * dt;
-		if (b->p.y > 3.2f) { *b = g->bubbles[--g->nbubbles]; i--; }
+		if (b->p.y > (g->swimMode ? OCEAN_SURFACE : 3.2f)) { *b = g->bubbles[--g->nbubbles]; i--; }
 	}
 	for (int i = 0; i < MAX_MOTES; i++) {
-		g->motes[i] = v3madd(g->motes[i], water_current(g->motes[i], t), dt * 0.08f);
-		g->motes[i].y += 0.02f * dt;
-		if (g->motes[i].y > 2.5f) g->motes[i].y = FLOOR_Y;
+		V3* p = &g->motes[i];
+		*p = v3madd(*p, water_current(*p, t), dt * 0.08f);
+		p->y += 0.02f * dt;
+		if (g->swimMode) {
+			// plankton fills a box that travels with the camera
+			V3 c = g->camEye;
+			if (p->x < c.x - 5) p->x += 10; else if (p->x > c.x + 5) p->x -= 10;
+			if (p->z < c.z - 5) p->z += 10; else if (p->z > c.z + 5) p->z -= 10;
+			if (p->y < c.y - 3) p->y += 6; else if (p->y > c.y + 3) p->y -= 6;
+		} else if (p->y > 2.5f) p->y = FLOOR_Y;
 	}
 }
 
@@ -254,6 +261,12 @@ void world_draw(Game* g, Frame3D* f)
 	draw_coral(f, t);
 	draw_kelp(g, f);
 	draw_shafts(f, t);
+	world_draw_particles(g, f);
+}
+
+void world_draw_particles(Game* g, Frame3D* f)
+{
+	float t = g->time;
 	int bm = r3_mat(f, TEX_BUBBLE, MODE_MODULATE, PASS_BLEND, 0);
 	for (int i = 0; i < g->nbubbles; i++)
 		r3_billboard(f, bm, g->bubbles[i].p, g->bubbles[i].r, col_alpha(HEXC(0xE8FCFF), 0.8f));

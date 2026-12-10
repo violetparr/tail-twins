@@ -10,6 +10,7 @@
 #define G_A    "\xEE\x80\x80"
 #define G_B    "\xEE\x80\x81"
 #define G_X    "\xEE\x80\x82"
+#define G_Y    "\xEE\x80\x83"
 #define G_CPAD "\xEE\x81\xB7"
 
 static const V3 STUDIO_POS = { 0.0f, 0.38f, 0.0f };
@@ -86,6 +87,13 @@ void game_init(Game* g, const char* saveDir, uint32_t seed)
 		snprintf(path, sizeof(path), "%s/twins.sav", g->saveDir);
 		looks_load(path, g->looks);
 	}
+	if (custom_available()) {
+		// one mermaid: the imported model, styled from the Water tab
+		for (int t = 0; t < 2; t++) g->looks[t].model = 1;
+		g->sel = 0;
+		g->group = GROUP_STYLE;
+		g->tab = TAB_WATER;
+	}
 	for (int t = 0; t < 2; t++) {
 		for (int p = 0; p < PARTS; p++) {
 			int id = TEX_PART(t, p);
@@ -109,6 +117,12 @@ void game_init(Game* g, const char* saveDir, uint32_t seed)
 	static const Col REC[6] = { HEXC(0x1A1420), HEXC(0xFFFFFF), HEXC(0xF070A8), HEXC(0x40D0E0), HEXC(0xF0C840), HEXC(0x8A4AD8) };
 	memcpy(g->recent, REC, sizeof(REC));
 	world_init(g);
+	ocean_init(&g->ocean);
+	if (g->saveDir[0]) {
+		char opath[192];
+		snprintf(opath, sizeof(opath), "%s/ocean.sav", g->saveDir);
+		ocean_load(&g->ocean, opath);
+	}
 }
 
 void game_save(Game* g, bool force)
@@ -586,6 +600,13 @@ static void ui_water(UI* ui)
 	const char* labels[6] = { "Ripple", "Flutter", "Float", "Hair flow", "Fin flow", "Sway" };
 	const char* hints[6] = { "how much the water moves her", "fluttery fins and hair ends", "hair drifts upward",
 	                         "stiff ... silky soft hair", "stiff ... floaty fins", "idle tail motion" };
+	if (custom_available()) {
+		static const char* const L2[6] = { "Ripple", "Flutter", "Float", "Hair flow", "Current", "Sway" };
+		static const char* const H2[6] = { "how strongly the water stirs her hair", "rippling waves down each lock",
+		                                    "sink ... weightless ... drift up", "holds its shape ... flows freely",
+		                                    "how hard the ocean current sweeps it", "idle tail motion" };
+		for (int i = 0; i < 6; i++) { labels[i] = L2[i]; hints[i] = H2[i]; }
+	}
 	uint8_t* vals[6] = { &l->ripple, &l->flutter, &l->hairFloat, &l->hairSoft, &l->finSoft, &l->sway };
 	for (int i = 0; i < 6; i++) {
 		float y = 48 + i * 26;
@@ -596,6 +617,67 @@ static void ui_water(UI* ui)
 	if (ui_button(ui, 100, 210, 120, 22, "Make a wave", g->wave > 0.05f)) g->wave = 1.0f;
 }
 
+
+// Bottom screen while exploring: a map of the ocean, where she is, and pearls.
+static V2 map_pt(float x, float z)
+{
+	float k = 100.0f / (OCEAN_RADIUS * 1.05f);
+	return v2(106 + x * k, 126 - z * k);
+}
+
+static void draw_ocean_ui(Game* g, DrawList* dl)
+{
+	const Ocean* o = &g->ocean;
+	const Mermaid* m = &g->twins[g->sel];
+	float cs = 200.0f / OCEAN_MAP;
+	dl_roundrect(dl, 4, 24, 204, 204, 6, HEXC(0x061830));
+	for (int j = 0; j < OCEAN_MAP; j++)
+		for (int i = 0; i < OCEAN_MAP; i++)
+			dl_rect_solid(dl, 6 + i * cs, 26 + j * cs, cs + 0.5f, cs + 0.5f, o->map[j * OCEAN_MAP + i]);
+	// pearls: found ones glow softly; ones close by twinkle to give a hint
+	for (int c = 0; c < OCEAN_CELLS * OCEAN_CELLS; c++) {
+		V3 p;
+		if (!ocean_pearl(o, c, &p)) continue;
+		bool got = (o->collected[c >> 3] >> (c & 7)) & 1;
+		V2 q = map_pt(p.x, p.z);
+		if (got) dl_circle(dl, q, 1.6f, HEXC(0xFFE8F4), col_alpha(HEXC(0xF070A8), 0.6f), 6);
+		else if (v3dist(p, m->pos) < 28) {
+			float tw = 0.5f + 0.5f * fsin(g->time * 5 + c);
+			dl_circle(dl, q, 1.2f + tw * 1.5f, col_alpha(HEXC(0xFFFFFF), 0.5f + 0.5f * tw), col_alpha(HEXC(0xFFFFFF), 0), 6);
+		}
+	}
+	V2 home = map_pt(0, -5);
+	dl_circle(dl, home, 4, HEXC(0xF8A8D0), HEXC(0xF070A8), 10);
+	dl_text(dl, home.x, home.y + 9, 0.3f, UI_TEXT, TXT_CENTER | TXT_VCENTER, "Home");
+	V2 me = map_pt(m->pos.x, m->pos.z);
+	V2 d = v2(sinf(m->yaw), -cosf(m->yaw)), sd = v2(-d.y, d.x);
+	dl_tri(dl, v2(me.x + d.x * 7, me.y + d.y * 7), HEXC(0xFFFFFF), v2(me.x - d.x * 4 + sd.x * 4, me.y - d.y * 4 + sd.y * 4), UI_ACCENT,
+	       v2(me.x - d.x * 4 - sd.x * 4, me.y - d.y * 4 - sd.y * 4), UI_ACCENT);
+
+	char s[48];
+	int reg = ocean_region(m->pos.x, m->pos.z);
+	dl_text(dl, 264, 36, 0.42f, UI_ACCENT, TXT_CENTER | TXT_VCENTER, REGION_NAMES[reg]);
+	dl_circle(dl, v2(232, 62), 7, HEXC(0xFFF8FC), HEXC(0xE8C8E0), 12);
+	snprintf(s, sizeof s, "%d / %d", o->pearls, o->total);
+	dl_text(dl, 246, 62, 0.45f, UI_TEXT, TXT_VCENTER, s);
+	snprintf(s, sizeof s, "Depth %.0f m", fmaxf(0, OCEAN_SURFACE - m->pos.y));
+	dl_text(dl, 264, 84, 0.36f, UI_DIM, TXT_CENTER | TXT_VCENTER, s);
+	static const char* const HELP[5] = { G_CPAD " steer", "Hold " G_A " swim", "+ " G_Y " dash", G_B " go home", "L / R  twin" };
+	for (int i = 0; i < (custom_available() ? 4 : 5); i++) dl_text(dl, 216, 112 + i * 16, 0.36f, UI_DIM, TXT_VCENTER, HELP[i]);
+	dl_text(dl, 264, 206, 0.32f, col_alpha(UI_PINK, 0.9f), TXT_CENTER | TXT_VCENTER, "Find all the pearls!");
+	if (g->toastT > 0) {
+		float a = clampf(g->toastT * 2, 0, 1);
+		dl_roundrect(dl, 30, 196, 152, 20, 10, col_alpha(HEXC(0x061528), 0.85f * a));
+		dl_text(dl, 106, 206, 0.38f, col_alpha(UI_ACCENT, a), TXT_CENTER | TXT_VCENTER, g->toast);
+	}
+	if (g->showFps) {
+		snprintf(s, sizeof s, "%.0f fps", g->fps);
+		dl_text(dl, 316, 236, 0.32f, UI_PINK, TXT_RIGHT | TXT_VCENTER, s);
+	}
+}
+
+static void set_swim(Game* g, bool on);
+
 static void ui_run(Game* g, DrawList* dl, const Input* in)
 {
 	UI ui = { g, dl, in, false };
@@ -603,9 +685,10 @@ static void ui_run(Game* g, DrawList* dl, const Input* in)
 		dl->depth = 0;
 		dl_rect(dl, 0, 0, 320, 240, HEXC(0x0E3456), HEXC(0x0E3456), HEXC(0x061528), HEXC(0x061528));
 	}
-	// twin pills (tap the selected one to rename her)
-	for (int i = 0; i < 2; i++) {
-		float x = 4 + i * 64, y = 3, w = 62, h = 18;
+	// twin pills (tap the selected one to rename her); just one with the imported model
+	bool single = custom_available();
+	for (int i = 0; i < (single ? 1 : 2); i++) {
+		float x = 4 + i * 64, y = 3, w = single ? 140 : 62, h = 18;
 		bool s = g->sel == i;
 		if (dl) {
 			dl_roundrect(dl, x, y, w, h, 9, s ? HEXC(0xF6F0FF) : col_alpha(HEXC(0xFFFFFF), 0.1f));
@@ -618,26 +701,24 @@ static void ui_run(Game* g, DrawList* dl, const Input* in)
 			else { g->sel = i; g->painting = false; }
 		}
 	}
-	if (ui_button(&ui, 134, 3, 48, 18, "Paint", g->group == GROUP_PAINT) && g->group != GROUP_PAINT) {
+	if (!single && ui_button(&ui, 134, 3, 48, 18, "Paint", g->group == GROUP_PAINT) && g->group != GROUP_PAINT) {
 		g->group = GROUP_PAINT; g->tab = TAB_FACE; g->camYaw = 0;
 	}
-	if (ui_button(&ui, 184, 3, 48, 18, "Style", g->group == GROUP_STYLE) && g->group != GROUP_STYLE) {
+	if (!single && ui_button(&ui, 184, 3, 48, 18, "Style", g->group == GROUP_STYLE) && g->group != GROUP_STYLE) {
 		g->group = GROUP_STYLE; g->tab = TAB_HAIR; g->camYaw = 0;
 	}
-	if (ui_button(&ui, 236, 3, 80, 18, g->swimMode ? G_B " Studio" : G_A " Swim", g->swimMode)) g->swimMode = !g->swimMode;
+	if (ui_button(&ui, 236, 3, 80, 18, g->swimMode ? G_B " Home" : G_A " Swim", g->swimMode)) set_swim(g, !g->swimMode);
 
 	if (g->swimMode) {
-		if (dl) {
-			dl_roundrect(dl, 20, 40, 280, 180, 12, col_alpha(HEXC(0xFFFFFF), 0.07f));
-			dl_text(dl, 160, 66, 0.7f, UI_TEXT, TXT_CENTER | TXT_VCENTER, "Swim test");
-			dl_text(dl, 160, 98, 0.45f, UI_DIM, TXT_CENTER | TXT_VCENTER, G_CPAD " steer and dive");
-			dl_text(dl, 160, 120, 0.45f, UI_DIM, TXT_CENTER | TXT_VCENTER, "Hold " G_A " to swim");
-			dl_text(dl, 160, 142, 0.45f, UI_DIM, TXT_CENTER | TXT_VCENTER, G_B " back to the studio");
-			dl_text(dl, 160, 184, 0.38f, col_alpha(UI_PINK, 0.9f), TXT_CENTER | TXT_VCENTER, "The open ocean is coming next");
-		}
+		if (dl) draw_ocean_ui(g, dl);
 		return;
 	}
 
+	if (single) {
+		if (dl) dl_text(dl, 160, 32, 0.42f, UI_ACCENT, TXT_CENTER | TXT_VCENTER, "Hair & water");
+		ui_water(&ui);
+		return;
+	}
 	int first = g->group == GROUP_PAINT ? TAB_FACE : TAB_HAIR;
 	int count = g->group == GROUP_PAINT ? 5 : 4;
 	float tw = (312.0f - 2 * (count - 1)) / count;
@@ -678,14 +759,51 @@ static void ui_run(Game* g, DrawList* dl, const Input* in)
 
 // ------------------------------------------------------------------ update
 
+// Out through the grotto arch into the ocean, or back home to the studio.
+static void set_swim(Game* g, bool on)
+{
+	if (g->swimMode == on) return;
+	g->swimMode = on;
+	Mermaid* m = &g->twins[g->sel];
+	if (on) {
+		float yaw;
+		V3 p = ocean_spawn(&yaw);
+		mermaid_teleport(m, p, yaw);
+		m->openWater = true;
+		g->ocean.region = -1;
+	} else {
+		mermaid_teleport(m, STUDIO_POS, 0);
+		m->openWater = false;
+	}
+	g->nbubbles = 0;
+	g->painting = false;
+	g->camInit = false;
+}
+
+static void select_twin(Game* g, int t)
+{
+	if (t == g->sel || custom_available()) return;
+	g->painting = false;
+	if (g->swimMode) {
+		// the other twin takes over right where her sister was
+		Mermaid* a = &g->twins[g->sel];
+		Mermaid* b = &g->twins[t];
+		mermaid_teleport(b, a->pos, a->yaw);
+		b->openWater = true;
+		mermaid_teleport(a, STUDIO_POS, 0);
+		a->openWater = false;
+	}
+	g->sel = t;
+}
+
 static void update_camera(Game* g, const Input* in, float dt)
 {
 	Mermaid* m = &g->twins[g->sel];
 	V3 focus, eyeT;
 	if (g->swimMode) {
 		V3 H = v3(sinf(m->yaw), 0, cosf(m->yaw));
-		focus = v3madd(m->pos, H, 0.5f);
-		eyeT = v3add(v3madd(m->pos, H, -2.2f), v3(0, 0.65f, 0));
+		focus = v3add(v3madd(m->pos, H, 1.4f), v3(0, 0.25f, 0));
+		eyeT = v3add(v3madd(m->pos, H, -3.3f), v3(0, 1.15f, 0));
 	} else {
 		float dist, yawT = 0;
 		float S = 0.26f + g->looks[g->sel].finSize / 100.0f * 0.34f;
@@ -713,9 +831,15 @@ static void update_camera(Game* g, const Input* in, float dt)
 		float yaw = g->tabYaw + g->camYaw, py = g->camPitch + 0.06f;
 		eyeT = v3add(focus, v3mul(v3(sinf(yaw) * cosf(py), sinf(py), cosf(yaw) * cosf(py)), dist));
 	}
-	float r = sqrtf(eyeT.x * eyeT.x + eyeT.z * eyeT.z);
-	if (r > 5.0f) { eyeT.x *= 5.0f / r; eyeT.z *= 5.0f / r; }
-	if (eyeT.y < -1.3f) eyeT.y = -1.3f;
+	if (g->swimMode) {
+		float gy = ocean_ground(eyeT.x, eyeT.z) + 0.45f;
+		if (eyeT.y < gy) eyeT.y = gy;
+		if (eyeT.y > OCEAN_SURFACE - 0.25f) eyeT.y = OCEAN_SURFACE - 0.25f;
+	} else {
+		float r = sqrtf(eyeT.x * eyeT.x + eyeT.z * eyeT.z);
+		if (r > 5.0f) { eyeT.x *= 5.0f / r; eyeT.z *= 5.0f / r; }
+		if (eyeT.y < -1.3f) eyeT.y = -1.3f;
+	}
 	float k = g->camInit ? 1 - expf(-6.0f * dt) : 1;
 	g->camEye = v3lerp(g->camEye, eyeT, k);
 	g->camTarget = v3lerp(g->camTarget, focus, k);
@@ -725,11 +849,11 @@ static void update_camera(Game* g, const Input* in, float dt)
 void game_update(Game* g, const Input* in, float dt)
 {
 	g->time += dt;
-	if (in->down & BTN_L) { g->sel = 0; g->painting = false; }
-	if (in->down & BTN_R) { g->sel = 1; g->painting = false; }
+	if (in->down & BTN_L) select_twin(g, 0);
+	if (in->down & BTN_R) select_twin(g, 1);
 	if (in->down & BTN_SELECT) g->showFps = !g->showFps;
-	if (!g->swimMode && (in->down & BTN_A)) g->swimMode = true;
-	else if (g->swimMode && (in->down & BTN_B)) g->swimMode = false;
+	if (!g->swimMode && (in->down & BTN_A)) set_swim(g, true);
+	else if (g->swimMode && (in->down & BTN_B)) set_swim(g, false);
 	if (!in->touch) g->activeSlider = -1;
 
 	ui_run(g, NULL, in);
@@ -743,11 +867,35 @@ void game_update(Game* g, const Input* in, float dt)
 	}
 
 	Mermaid* m = &g->twins[g->sel];
-	float thrust = g->swimMode && (in->held & BTN_A) ? 1.0f : 0.0f;
+	float thrust = g->swimMode && (in->held & BTN_A) ? ((in->held & BTN_Y) ? 2.1f : 1.0f) : 0.0f;
 	float sy = g->swimMode ? in->stickX : 0, sp = g->swimMode ? -in->stickY : 0;
 	if (g->wave > 0) g->wave = fmaxf(0, g->wave - dt * 0.7f);
 	m->partTarget = g->group == GROUP_PAINT && g->tab == TAB_TOP && g->paintBack ? 1.0f : 0.0f;
+	if (g->swimMode) ocean_steer(&g->ocean, m, dt);
 	mermaid_update(m, sy, sp, thrust, g->swimMode, STUDIO_POS, dt, g->time, g->wave * 1.2f);
+	if (g->swimMode) {
+		Ocean* o = &g->ocean;
+		if (o->sparkleT > 0) o->sparkleT -= dt;
+		if (ocean_collect(o, m)) {
+			snprintf(g->toast, sizeof(g->toast), "Pearl found! %d of %d", o->pearls, o->total);
+			g->toastT = 2.5f;
+			world_bubbles(g, o->sparkleAt, 8, 0.4f);
+			if (g->saveDir[0]) {
+				char path[192];
+				snprintf(path, sizeof(path), "%s/ocean.sav", g->saveDir);
+				ocean_save(o, path);
+			}
+		}
+		int reg = ocean_region(m->pos.x, m->pos.z);
+		if (reg != o->region) {
+			if (o->region >= 0 || reg != REGION_HOME) {
+				snprintf(g->toast, sizeof(g->toast), "%s", REGION_NAMES[reg]);
+				g->toastT = 2.0f;
+			}
+			o->region = reg;
+		}
+	}
+	if (thrust > 1 && (rng_next(&g->rng) & 3) == 0) world_bubbles(g, mermaid_tail_point(m, 0.9f), 1, 0.15f);
 	if (thrust > 0 && (rng_next(&g->rng) & 7) == 0) world_bubbles(g, mermaid_tail_point(m, 1.0f), 1, 0.1f);
 	update_camera(g, in, dt);
 	world_update(g, dt);
@@ -770,9 +918,13 @@ void game_render(Game* g, Frame3D* top, DrawList* bot)
 	cam.fovy = 50.0f * PI_F / 180.0f;
 	cam.focus = v3dist(cam.eye, cam.target);
 	r3_begin(top, &cam);
-	world_lighting(&top->light, g->time);
+	if (g->swimMode) ocean_lighting(&top->light, g->time, cam.eye.y);
+	else world_lighting(&top->light, g->time);
 	top->clear = RGBA((int)(top->light.fogR * 255), (int)(top->light.fogG * 255), (int)(top->light.fogB * 255), 255);
-	world_draw(g, top);
+	if (g->swimMode) {
+		ocean_draw(&g->ocean, top, g->time, g->twins[g->sel].pos);
+		world_draw_particles(g, top);
+	} else world_draw(g, top);
 	mermaid_draw(&g->twins[g->sel], top);
 	r3_finish(top);
 

@@ -6,11 +6,11 @@
 
 #define MAX_INF 4
 #define MAX_CHAINS 8
-#define MAX_CHAIN_NODES 8
+#define MAX_CHAIN_NODES 12
 #define MAX_SPHERES 12
-#define MAX_BONES 80
+#define MAX_BONES 112
 
-enum { B_BODY, B_HEAD, B_UP_R, B_UP_L, B_FO_R, B_FO_L, B_TAIL };
+enum { B_BODY, B_HEAD, B_UP_R, B_UP_L, B_FO_R, B_FO_L, B_SH_R, B_SH_L, B_TAIL };
 
 typedef struct { V3 o, a, b, c; } Frame;
 
@@ -53,7 +53,7 @@ static void parse(void)
 	static bool tried;
 	if (tried) return;
 	tried = true;
-	if (!blob || blobSize < 100 || memcmp(blob, "TTM1", 4) != 0) return;
+	if (!blob || blobSize < 100 || memcmp(blob, "TTM2", 4) != 0) return;
 	rd = 4;
 	uint32_t h[8];
 	if (!take(h, sizeof h) || !take(prm, sizeof prm)) return;
@@ -130,9 +130,9 @@ static V3 head_point(const Mermaid* m, V3 pivotW, V3 l) { return v3add(pivotW, b
 static void arm_dirs(const Mermaid* m, float s, V3* d1, V3* d2)
 {
 	float t = m->t, k = m->tilt;
-	float a1 = (0.32f + 0.06f * fsin(t * 1.1f + s)) * (1 - k) + 0.12f * k;
-	float f1 = (0.16f + 0.08f * fsin(t * 0.9f + s * 0.5f)) * (1 - k) - 0.12f * k;
-	float e = (0.6f + 0.18f * fsin(t * 1.3f + s)) * (1 - k) + 0.12f * k;
+	float a1 = (0.13f + 0.04f * fsin(t * 1.1f + s)) * (1 - k) + 0.1f * k;
+	float f1 = (0.1f + 0.06f * fsin(t * 0.9f + s * 0.5f)) * (1 - k) - 0.12f * k;
+	float e = (0.35f + 0.12f * fsin(t * 1.3f + s)) * (1 - k) + 0.1f * k;
 	*d1 = v3norm(v3(s * sinf(a1), -cosf(a1) * cosf(f1), sinf(f1)));
 	*d2 = v3norm(v3add(v3mul(*d1, cosf(e)), v3mul(v3(0, 0, 1), sinf(e))));
 }
@@ -156,6 +156,17 @@ static Ellipsoid head_ellipsoid(const Mermaid* m, V3 pivotW)
 	return e;
 }
 
+// Slow, wide eddies that turn over time: the whole mane sweeps one way, then
+// curls back the other, like hair in a gentle ocean current.
+static V3 hair_current(V3 p, float t)
+{
+	float a = 0.4f * t + 0.9f * p.x - 0.5f * p.z;
+	float b = 0.3f * t + 0.8f * p.z + 0.6f * p.y;
+	return v3(fsin(a) + 0.5f * fsin(0.61f * t + 2.1f * p.y),
+	          0.6f * fsin(b + 1.1f),
+	          fcos(a * 0.8f + 0.7f) + 0.5f * fcos(0.53f * t + 1.7f * p.x));
+}
+
 void custom_update(Mermaid* m, float dt, float time, float ripple, float flutter)
 {
 	if (!custom_available()) return;
@@ -172,11 +183,20 @@ void custom_update(Mermaid* m, float dt, float time, float ripple, float flutter
 		}
 		m->chairInit = true;
 	}
-	Sphere sph[MAX_SPHERES];
-	for (int s = 0; s < nspheres; s++) { sph[s].c = mermaid_local(m, sphLocal[s].c); sph[s].r = sphLocal[s].r; }
+	// Everything the hair can touch: her torso, the head and her tail. (The side
+	// locks already hang in front of her shoulders, so the arms aren't colliders.)
+	Sphere sph[MAX_SPHERES + 12];
+	int ns = 0;
+	for (int s = 0; s < nspheres; s++) { sph[ns].c = mermaid_local(m, sphLocal[s].c); sph[ns++].r = sphLocal[s].r; }
+	for (int i = 1; i <= 6; i++) { sph[ns].c = m->tail.p[i]; sph[ns++].r = 0.12f - 0.009f * i; }
 	Ellipsoid he = head_ellipsoid(m, pivotW);
-	float fl = l->hairFloat / 100.0f, soft = l->hairSoft / 100.0f;
-	float stiffBase = (0.06f + (0.006f - 0.06f) * soft) * (1.0f - 0.5f * m->tilt);
+
+	// Weightless hair: no shape to spring back to past the roots, almost no
+	// gravity, and a slow sweeping current that turns over time, so it drifts
+	// and curls freely while the collisions keep it out of her body.
+	float fl = l->hairFloat / 100.0f, soft = l->hairSoft / 100.0f, cur = l->finSoft / 100.0f;
+	float stiffBase = 0.02f * (1 - soft) + 0.0015f;
+	V3 drift = v3add(v3(0, (fl - 0.5f) * 1.2f, 0), v3mul(m->head.z, -0.08f)); // a little lift or sink, and away from her face
 	for (int k = 0; k < nchains; k++) {
 		Chain* c = &m->chair[k];
 		V3 rest[CHAIN_MAX];
@@ -184,12 +204,73 @@ void custom_update(Mermaid* m, float dt, float time, float ripple, float flutter
 		for (int j = 0; j < cnodes; j++) rest[j] = head_point(m, pivotW, chainRest[k][j]);
 		for (int j = 1; j < cnodes; j++) {
 			float u = (float)j / (cnodes - 1);
-			stiff[j] = stiffBase * (1 - u) * (1 - u) + (j == 1 ? 0.45f : 0);
+			stiff[j] = stiffBase * (1 - u) + (j == 1 ? 0.6f : j == 2 ? 0.1f : 0);
 		}
-		ChainParams p = { rest, stiff, v3(0, -1.2f + 1.5f * fl, 0), water_current, 0.35f + 2.2f * ripple,
-		                  time + k * 0.9f, 0.035f, sph, nspheres, &he, 2,
-		                  bdir(&m->head, chainRef[k]), flutter * 0.6f, 3.0f + 2.5f * flutter, k * 1.3f };
+		ChainParams p = { rest, stiff, drift, hair_current, (0.12f + 0.8f * cur) * (0.6f + 0.8f * ripple),
+		                  time + k * 0.7f, 0.018f, sph, ns, &he, 3,
+		                  bdir(&m->head, chainRef[k]), 0.1f + flutter * 0.6f, 1.6f + 1.8f * flutter, k * 1.1f, 0.3f };
 		chain_step(c, rest[0], &p, dt);
+#ifdef CUSTOM_NOPHYS
+		for (int j = 0; j < cnodes; j++) c->p[j] = c->o[j] = rest[j];
+#endif
+	}
+#ifdef CUSTOM_NOPHYS
+	return;
+#endif
+	// The mane moves as one piece of cloth: blend each section's sway with its
+	// neighbours', so the sections ripple together instead of pulling apart
+	// and folding the hair between them.
+	{
+		static V3 dsp[MAX_CHAINS][CHAIN_MAX], tmp[MAX_CHAINS][CHAIN_MAX];
+		for (int k = 0; k < nchains; k++)
+			for (int j = 0; j < cnodes; j++) dsp[k][j] = v3sub(m->chair[k].p[j], head_point(m, pivotW, chainRest[k][j]));
+		for (int k = 0; k < nchains; k++)
+			for (int j = 0; j < cnodes; j++) {
+				// a gentle pull toward the neighbours each frame: enough to keep the
+				// sheet together, light enough that the hair still sweeps freely
+				V3 a0 = dsp[k > 0 ? k - 1 : k][j], a2 = dsp[k + 1 < nchains ? k + 1 : k][j];
+				tmp[k][j] = v3add(v3mul(dsp[k][j], 0.84f), v3mul(v3add(a0, a2), 0.08f));
+			}
+		memcpy(dsp, tmp, sizeof dsp);
+		for (int k = 0; k < nchains; k++)
+			for (int j = 1; j < cnodes; j++) {
+				V3 np = v3add(head_point(m, pivotW, chainRest[k][j]), dsp[k][j]);
+				m->chair[k].o[j] = v3add(m->chair[k].o[j], v3sub(np, m->chair[k].p[j])); // keep velocity
+				m->chair[k].p[j] = np;
+			}
+	}
+	// Locks curve but never kink. Walk each lock from the root, keeping every
+	// segment its own length, the first one within a cone around where it
+	// leaves the head and every joint under ~18 degrees, so the thick hair
+	// rolls in smooth waves instead of folding in on itself.
+	const float cone = cosf(30.0f * PI_F / 180.0f), bend = cosf(18.0f * PI_F / 180.0f);
+	for (int k = 0; k < nchains; k++) {
+		Chain* c = &m->chair[k];
+		V3 prev = v3norm(v3sub(head_point(m, pivotW, chainRest[k][1]), head_point(m, pivotW, chainRest[k][0])));
+		for (int j = 1; j < cnodes; j++) {
+			float lim = j == 1 ? cone : bend;
+			V3 d = v3sub(c->p[j], c->p[j - 1]);
+			float len = v3len(d);
+			d = len > 1e-6f ? v3mul(d, 1 / len) : prev;
+			float cd = v3dot(d, prev);
+			if (cd < lim) {
+				V3 perp = v3madd(d, prev, -cd);
+				float pl = v3len(perp);
+				perp = pl > 1e-5f ? v3mul(perp, 1 / pl) : bdir(&m->head, chainRef[k]);
+				d = v3add(v3mul(prev, lim), v3mul(perp, sqrtf(1 - lim * lim)));
+			}
+			V3 np = v3madd(c->p[j - 1], d, c->len[j]);
+			c->o[j] = v3madd(c->o[j], v3sub(np, c->p[j]), 0.3f); // soften what the corrections add to its speed
+			c->p[j] = np;
+			// and stay out of her body
+			for (int s = 0; s < ns; s++) {
+				V3 q = v3sub(c->p[j], sph[s].c);
+				float ql = v3len(q);
+				if (ql < sph[s].r && ql > 1e-5f) c->p[j] = v3madd(sph[s].c, q, sph[s].r / ql);
+			}
+			ellipsoid_push(&he, 1.0f, &c->p[j]);
+			prev = v3norm(v3sub(c->p[j], c->p[j - 1]));
+		}
 	}
 }
 
@@ -211,13 +292,24 @@ static void build_frames(const Mermaid* m)
 			fr->o = seg ? v3madd(sh, bdir(&m->body, d1), prm[6]) : sh;
 			fr->a = A; fr->b = U; fr->c = Fw;
 		}
+		// the shoulder bone turns halfway, so the skin there bends instead of stretching
+		V3 A = v3norm(v3add(v3mul(m->body.x, s), F[B_UP_R + side].a));
+		V3 Fw = v3norm(v3madd(m->body.z, A, -v3dot(m->body.z, A)));
+		Frame* fr = &F[B_SH_R + side];
+		fr->o = sh;
+		fr->a = A; fr->b = v3mul(v3cross(Fw, A), s); fr->c = Fw;
 	}
 	for (int i = 0; i < tailSegs; i++) F[B_TAIL + i] = seg_frame(m->tail.p[i], m->tail.p[i + 1], m->body.x);
 	int base = B_TAIL + tailSegs;
 	for (int k = 0; k < nchains; k++) {
+		// carry each segment's sideways axis on to the next (parallel transport),
+		// so the hair never flips over when a lock floats out sideways
 		V3 ref = bdir(&m->head, chainRef[k]);
-		for (int j = 0; j + 1 < cnodes; j++)
-			F[base + k * (cnodes - 1) + j] = seg_frame(m->chair[k].p[j], m->chair[k].p[j + 1], ref);
+		for (int j = 0; j + 1 < cnodes; j++) {
+			Frame* fr = &F[base + k * (cnodes - 1) + j];
+			*fr = seg_frame(m->chair[k].p[j], m->chair[k].p[j + 1], ref);
+			ref = fr->a;
+		}
 	}
 }
 

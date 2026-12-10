@@ -31,6 +31,7 @@ typedef struct {
 	// flutter: a wave of sideways force that grows toward the tip
 	V3 flutterDir;
 	float flutterAmp, flutterFreq, flutterPhase;
+	float ftlDamp;        // how much of each length correction is taken out of the speed (0 = 0.85)
 } ChainParams;
 
 void chain_init(Chain* c, V3 root, V3 dir, int n, float segLen);

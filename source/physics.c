@@ -33,6 +33,7 @@ void chain_init(Chain* c, V3 root, V3 dir, int n, float segLen)
 void chain_step(Chain* c, V3 root, const ChainParams* prm, float dt)
 {
 	const float keep = 1.0f - prm->drag;
+	const float ftl = prm->ftlDamp > 0 ? prm->ftlDamp : 0.85f;
 	c->o[0] = c->p[0];
 	c->p[0] = root;
 	for (int i = 1; i < c->n; i++) {
@@ -61,7 +62,7 @@ void chain_step(Chain* c, V3 root, const ChainParams* prm, float dt)
 			V3 target = v3madd(c->p[i - 1], d, c->len[i] / l);
 			V3 corr = v3sub(target, c->p[i]);
 			c->p[i] = target;
-			c->o[i] = v3madd(c->o[i], corr, 0.85f);
+			c->o[i] = v3madd(c->o[i], corr, ftl);
 		}
 		for (int i = 1; i < c->n; i++) {
 			for (int k = 0; k < prm->nspheres; k++) {

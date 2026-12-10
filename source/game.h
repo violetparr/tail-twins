@@ -5,6 +5,7 @@
 #include "mermaid.h"
 #include "paint.h"
 #include "r3d.h"
+#include "ocean.h"
 
 enum {
 	BTN_A = 1 << 0, BTN_B = 1 << 1, BTN_X = 1 << 2, BTN_Y = 1 << 3,
@@ -63,6 +64,7 @@ typedef struct {
 	Chain kelp[NUM_KELP];
 	V3 motes[MAX_MOTES];
 	float wave;
+	Ocean ocean;
 
 	int activeSlider;
 	int renameRequest;     // twin index the frontend should rename, or -1
@@ -85,5 +87,6 @@ void game_set_name(Game* g, int twin, const char* name);
 void world_init(Game* g);
 void world_update(Game* g, float dt);
 void world_draw(Game* g, Frame3D* f);
+void world_draw_particles(Game* g, Frame3D* f);
 void world_bubbles(Game* g, V3 at, int count, float spread);
 void world_lighting(Lighting* L, float time);
