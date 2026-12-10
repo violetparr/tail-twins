@@ -23,12 +23,19 @@ A 3D homebrew game for the Nintendo 3DS about two mermaid princess sisters, Cora
 - **Water sliders:** Ripple, Flutter, Float, Hair flow, Fin flow, Sway, and a *Make a wave* button.
 - Saves from build 0.2 carry over: names, styles, colours, and your face and tail paintings. Fins start fresh because they are now drawn freely.
 
+**Build 0.9: new controls**
+- The Circle Pad now moves her relative to the camera. Push up and she swims away from it; push down and she turns round to face you. A gentle push turns her on the spot.
+- **A** swims up and **B** dives, even when she's still.
+- **Y** dashes. **X** (or the Home button) goes back to the studio.
+- The **C-Stick** turns the camera around her and tilts it up and down. **L / R** turn the camera too, if you'd rather not use the C-Stick.
+- When she swims toward the camera, she lifts her head so you can see her face.
+- On land, the princess walks the same way, relative to the camera.
+
 **Build 0.8: prettier swimming**
 - A wave now rolls through her whole body as she swims: her chest and hips rise and dip, then the kick runs down the tail. That moves her hair and fluke more.
 - The kick starts higher up the tail, so the upper tail flicks as well as the fluke.
 - She leans into her turns.
 - Her arms sweep in strokes, in time with her kicks, and drift more when she floats.
-- On a New 3DS, the **C-Stick** swims her faster the further you push it (on land, it makes her run).
 
 **Build 0.7: islands, and a princess on land**
 - There are four islands above the waves:
@@ -38,7 +45,7 @@ A 3D homebrew game for the Nintendo 3DS about two mermaid princess sisters, Cora
   - **Gull Rock** to the west.
 - Swim up to a beach and she rises out of the sea as a princess in her gown (`data/princess_model.bin`). Walk into deep water and her tail returns.
 - On land:
-  - The Circle Pad (or A) walks and turns her, and Y makes her run.
+  - The Circle Pad walks her, and Y makes her run.
   - Her gown sways as she walks and her arms swing.
   - Her hair has weight out of the water, with a light sea breeze through it.
 - Above water there's a blue sky and sun. The sea is clear turquoise over the sand, with foam along the beaches and palm trees on the islands.
@@ -83,13 +90,14 @@ The script needs numpy and Pillow.
 ## Controls
 | | |
 |---|---|
-| Circle Pad | Studio: orbit the camera · Swimming: steer and dive |
+| Circle Pad | Studio: orbit the camera · Ocean: swim (or walk) relative to the camera |
+| C-Stick | Ocean: turn the camera and tilt it up and down |
+| L / R | Ocean: turn the camera · Studio: switch twin |
 | D-Pad up/down | Zoom |
-| L / R | Switch twin |
-| A | Studio → out into the ocean · while swimming, hold to swim |
-| Y | Hold with A to dash |
-| B | Home to the studio |
-| X | Undo the last paint stroke |
+| A | Studio → out into the ocean · Ocean: swim up |
+| B | Ocean: dive |
+| Y | Hold to dash (or run on land) |
+| X | Ocean: home to the studio · Studio: undo the last paint stroke |
 | SELECT | Show / hide the frame rate |
 | Tap the selected twin's name | Rename her |
 | START | Save and quit |
