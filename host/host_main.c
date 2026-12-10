@@ -237,6 +237,39 @@ int main(int argc, char** argv)
 			fclose(f);
 		}
 	}
+	if (argc > 2 && strcmp(argv[2], "controls") == 0) {
+		// The new controls: swim away, rise on A, dive on B, turn to face the
+		// camera, then orbit round her with L / R and the C-Stick.
+		if (system("mkdir -p /tmp/tt_ocean && rm -f /tmp/tt_ocean/*") != 0) return 1;
+		game_init(&game, "/tmp/tt_ocean", 5);
+		Input in;
+		const float dt = 1.0f / 60.0f;
+		memset(&in, 0, sizeof in);
+		in.down = BTN_A;
+		game_update(&game, &in, dt);
+		Mermaid* m = &game.twins[game.sel];
+		mermaid_teleport(m, v3(-10, 2.5f, -30), 1.57f);
+		game.ocYaw = 1.57f;
+		game.camInit = false;
+		int shotN = 0;
+		for (int fr = 0; fr < 60 * 15; fr++) {
+			float t = fr * dt;
+			memset(&in, 0, sizeof in);
+			if (t < 2.5f) in.stickY = -1;                       // swim away
+			else if (t < 4.0f) { in.stickY = -0.6f; in.held = BTN_A; } // rise
+			else if (t < 5.5f) in.held = BTN_B;                 // dive on the spot
+			else if (t < 8.0f) in.stickY = 0.5f;                // turn round to face the camera
+			else if (t < 10.5f) in.held = BTN_L;                // orbit with L
+			else if (t < 12.0f) in.cX = 1;                      // and back with the C-Stick
+			else if (t < 13.0f) in.cY = -1;                     // look up at her from below
+			game_update(&game, &in, dt);
+			if (fr % 6 == 0 && !getenv("CDBG")) { char nm[16]; snprintf(nm, sizeof nm, "k%03d", shotN++); game_render(&game, &top, &bot); shot(out, nm); }
+			if (fr == 60 * 7) { game_render(&game, &top, &bot); shot(out, "facing"); }
+			if (getenv("CDBG") && fr % 30 == 0) printf("t%.1f pos %.2f %.2f %.2f yaw %.2f oc %.2f eye %.2f %.2f %.2f tgt %.2f %.2f %.2f\n", t, m->pos.x, m->pos.y, m->pos.z, m->yaw, game.ocYaw, game.camEye.x, game.camEye.y, game.camEye.z, game.camTarget.x, game.camTarget.y, game.camTarget.z);
+		}
+		printf("controls: pos %.1f %.1f %.1f yaw %.2f pitch %.2f\n", m->pos.x, m->pos.y, m->pos.z, m->yaw, m->pitch);
+		return 0;
+	}
 	if (argc > 2 && strcmp(argv[2], "swimside") == 0) {
 		// Swimming hard with the C-Stick, filmed from beside her, then a turn.
 		if (system("mkdir -p /tmp/tt_ocean && rm -f /tmp/tt_ocean/*") != 0) return 1;
@@ -251,7 +284,7 @@ int main(int argc, char** argv)
 		for (int fr = 0; fr < 60 * 7; fr++) {
 			float t = fr * dt;
 			memset(&in, 0, sizeof in);
-			in.cY = -1;                                  // C-Stick pushed: fast swim
+			in.stickY = -1; in.held = BTN_Y;             // full speed, dashing
 			if (t > 5.0f) in.stickX = 1.0f;              // then a sharp turn
 			game_update(&game, &in, dt);
 			V3 side = v3(cosf(m->yaw), 0, -sinf(m->yaw));
@@ -279,10 +312,9 @@ int main(int argc, char** argv)
 		for (int fr = 0; fr < 60 * 26; fr++) {
 			float t = fr * dt;
 			memset(&in, 0, sizeof in);
-			if (t < 14) in.held = BTN_A;                       // swim in, then walk on
+			if (t < 14) in.stickY = -1;                        // swim in, then walk on
 			if (t > 9 && t < 10.2f) in.stickX = 0.5f;          // stroll round the castle
-			if (t >= 14 && t < 15.5f) in.stickX = 1.0f;        // turn back to the sea
-			if (t >= 15.5f) { in.held = BTN_A; in.stickY = 0; }
+			if (t >= 14) in.stickY = 1.0f;                     // walk back toward the camera, to the sea
 			struct timespec t0, t1;
 			clock_gettime(CLOCK_MONOTONIC, &t0);
 			game_update(&game, &in, dt);
@@ -322,7 +354,7 @@ int main(int argc, char** argv)
 			game.camInit = false;
 			for (int f = 0; f < 150; f++) {
 				memset(&in, 0, sizeof in);
-				in.held = f > 30 ? BTN_A : 0;
+				in.stickY = f > 30 ? -0.8f : 0;
 				in.stickX = 0.15f;
 				struct timespec t0, t1;
 				clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -348,12 +380,10 @@ int main(int argc, char** argv)
 			for (int f = 0; f < 200 && o->pearls == 0; f++) {
 				memset(&in, 0, sizeof in);
 				V3 to = v3sub(p, m->pos);
-				in.held = BTN_A;
-				in.stickY = to.y > 0.2f ? -0.6f : to.y < -0.2f ? 0.6f : 0;
-				float da = atan2f(to.x, to.z) - m->yaw;
-				while (da > PI_F) da -= TAU_F;
-				while (da < -PI_F) da += TAU_F;
-				in.stickX = clampf(-da * 2, -1, 1);
+				in.held = to.y > 0.2f ? BTN_A : to.y < -0.2f ? BTN_B : 0;
+				float fx = sinf(game.ocYaw), fz = cosf(game.ocYaw), hl = sqrtf(to.x * to.x + to.z * to.z) + 1e-4f;
+				in.stickY = -(to.x * fx + to.z * fz) / hl;
+				in.stickX = (to.x * -fz + to.z * fx) / hl;
 				game_update(&game, &in, dt);
 			}
 			game_render(&game, &top, &bot);
@@ -378,7 +408,7 @@ int main(int argc, char** argv)
 			if (getenv("CYAW")) game.camYaw = (float)atof(getenv("CYAW"));
 			if (t > 3.0f && t < 4.0f) in.stickX = 1.0f;          // orbit round to her back
 			if (fr == 60 * 7) in.down |= BTN_A;                     // swim
-			if (t > 7.0f) { in.held |= BTN_A; in.stickX = t < 9.5f ? 0.5f : -0.6f; in.stickY = t < 8.5f ? -0.3f : 0.2f; }
+			if (t > 7.0f) { in.stickX = t < 9.5f ? 0.5f : -0.6f; in.stickY = -0.8f; if (t < 8.5f) in.held |= BTN_A; }
 			struct timespec t0, t1;
 			clock_gettime(CLOCK_MONOTONIC, &t0);
 			game_update(&game, &in, dt);
@@ -459,8 +489,8 @@ int main(int argc, char** argv)
 		if (AT(15.5f)) tap(&in, 277, 32);                // Water tab
 		if (AT(15.7f)) tap(&in, 160, 221);               // Make a wave
 		if (AT(17.0f)) in.down |= BTN_A;                 // swim
-		if (t > 17.0f && t < 19.5f) { in.held |= BTN_A; in.stickX = t < 18.2f ? 0.6f : -0.2f; in.stickY = t < 18.0f ? -0.4f : 0.1f; }
-		if (AT(20.0f)) in.down |= BTN_B;
+		if (t > 17.0f && t < 19.5f) { in.stickX = t < 18.2f ? 0.6f : -0.2f; in.stickY = -0.8f; if (t < 18.0f) in.held |= BTN_A; }
+		if (AT(20.0f)) in.down |= BTN_X;
 		if (AT(20.2f)) in.down |= BTN_R;                 // Pearl
 		if (AT(20.4f)) tap(&in, 158, 12);                // Paint group -> Face
 		if (AT(22.0f)) tap(&in, 208, 12);                // Style group -> Hair
