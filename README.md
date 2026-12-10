@@ -23,6 +23,28 @@ A 3D homebrew game for the Nintendo 3DS about two mermaid princess sisters, Cora
 - **Water sliders:** Ripple, Flutter, Float, Hair flow, Fin flow, Sway, and a *Make a wave* button.
 - Saves from build 0.2 carry over: names, styles, colours, and your face and tail paintings. Fins start fresh because they are now drawn freely.
 
+**Build 0.6: one mermaid, free-flowing hair**
+- The game now has a single mermaid: the imported model with the yellow hair. The two built-in twins, the Paint tabs and the hairstyle options are hidden while a model is bundled in `data/custom_model.bin`.
+- Her hair is fully physics-driven and almost weightless. A slow, sweeping ocean current carries it from side to side, and waves ripple down each lock.
+  - Past the roots it has no shape to spring back to.
+  - It collides with her head, torso and tail, so it doesn't pass through her body.
+  - Bends are kept smooth, and the sections move together as one sheet, so the hair mesh never folds or tears.
+- Her shoulders and arms are rigged by distance to each bone, so they bend naturally and keep her proportions.
+- The studio's **Hair & water** sliders: Ripple, Flutter, Float (sink to weightless to drift up), Hair flow, Current and Sway.
+
+**Build 0.5: the open ocean**
+- Press **Swim** (or A in the studio) to leave the grotto through its arch into a big open ocean:
+  - **Home Shallows** around the arch.
+  - The **Kelp Forest** to the north.
+  - The **Coral Reef** to the east.
+  - **The Drop**, deep water with glowing jellyfish, to the south.
+  - **Shell Canyon** to the west.
+- 121 pearls are hidden around the ocean. Swim through one to collect it. Your pearls are saved.
+- Fish swim in schools and dart away from you.
+- The bottom screen shows a map, your pearls, the depth and the controls. Pearls near you twinkle on the map.
+- Hold Y while swimming to dash. Press L or R to swap twins mid-swim. Press B to go home.
+- Your own model: the arms now hang down from the shoulders, the jaw and neck no longer warp, a piece of her top no longer sticks out, and her hair moves as one connected sheet.
+
 **Build 0.4**
 - **Your own model:** Style → Body → Model → *Your model* swaps a twin to the imported mermaid in `data/custom_model.bin`. Her arms, tail and head move like the built-in twins. Her hair is split into 7 soft sections that float and swing.
 - **Built-in hair:** about 25 broad locks instead of about 60 thin ones. Past the roots they're nearly free, so they drift and swing in the water.
@@ -42,8 +64,9 @@ The script needs numpy and Pillow.
 | Circle Pad | Studio: orbit the camera · Swimming: steer and dive |
 | D-Pad up/down | Zoom |
 | L / R | Switch twin |
-| A | Studio → swim test · while swimming, hold to swim |
-| B | Back to the studio |
+| A | Studio → out into the ocean · while swimming, hold to swim |
+| Y | Hold with A to dash |
+| B | Home to the studio |
 | X | Undo the last paint stroke |
 | SELECT | Show / hide the frame rate |
 | Tap the selected twin's name | Rename her |
@@ -86,6 +109,7 @@ mkdir -p frames && ./host/tt_host frames && python3 host/compose.py frames
 | `source/r3d.c` | 3D triangle lists, materials, finishes, sorting, lighting |
 | `source/physics.c` | Verlet chains with springs, flutter and collisions |
 | `source/world.c` | The grotto |
+| `source/ocean.c` | The open ocean: terrain, regions, kelp, coral, fish, pearls, map |
 | `source/game.c` | Modes, camera and the touch-screen studio |
 | `source/custom.c` | Loads and skins the imported model, and runs its hair chains |
 | `tools/import_model.py` | Converts a .glb into `data/custom_model.bin` |
