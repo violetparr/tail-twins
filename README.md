@@ -23,6 +23,20 @@ A 3D homebrew game for the Nintendo 3DS about two mermaid princess sisters, Cora
 - **Water sliders:** Ripple, Flutter, Float, Hair flow, Fin flow, Sway, and a *Make a wave* button.
 - Saves from build 0.2 carry over: names, styles, colours, and your face and tail paintings. Fins start fresh because they are now drawn freely.
 
+**Build 0.7: islands, and a princess on land**
+- There are four islands above the waves:
+  - **Rosewater Isle**, with a little castle, near home.
+  - **Kelpwhisper Key** to the north.
+  - **Coralbloom Atoll** to the east.
+  - **Gull Rock** to the west.
+- Swim up to a beach and she rises out of the sea as a princess in her gown (`data/princess_model.bin`). Walk into deep water and her tail returns.
+- On land:
+  - The Circle Pad (or A) walks and turns her, and Y makes her run.
+  - Her gown sways as she walks and her arms swing.
+  - Her hair has weight out of the water, with a light sea breeze through it.
+- Above water there's a blue sky and sun. The sea is clear turquoise over the sand, with foam along the beaches and palm trees on the islands.
+- She can now surface. When the camera rises above the waves, the view switches to the sky above.
+
 **Build 0.6: one mermaid, free-flowing hair**
 - The game now has a single mermaid: the imported model with the yellow hair. The two built-in twins, the Paint tabs and the hairstyle options are hidden while a model is bundled in `data/custom_model.bin`.
 - Her hair is fully physics-driven and almost weightless. A slow, sweeping ocean current carries it from side to side, and waves ripple down each lock.
@@ -53,7 +67,8 @@ A 3D homebrew game for the Nintendo 3DS about two mermaid princess sisters, Cora
 To use a different model, export a textured `.glb` (T-pose, Y up, facing +Z, tail at the bottom). Then run:
 
 ```sh
-python3 tools/import_model.py your_model.glb data/custom_model.bin
+python3 tools/import_model.py mermaid  your_mermaid.glb data/custom_model.bin
+python3 tools/import_model.py princess your_princess.obj data/princess_model.bin
 ```
 
 The script needs numpy and Pillow.
