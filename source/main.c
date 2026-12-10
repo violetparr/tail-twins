@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include "vshader_shbin.h"
 #include "custom_model_bin.h"
+#include "princess_model_bin.h"
 #include "game.h"
 #include "tex.h"
 #include "custom.h"
@@ -289,6 +290,7 @@ int main(int argc, char** argv)
 	mkdir("sdmc:/3ds", 0777);
 	mkdir(SAVE_DIR, 0777);
 	custom_set_blob(custom_model_bin, custom_model_bin_size);
+	custom_set_blob(princess_model_bin, princess_model_bin_size);
 	game_init(&game, SAVE_DIR, (uint32_t)osGetTime());
 
 	while (aptMainLoop()) {

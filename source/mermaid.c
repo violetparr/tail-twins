@@ -528,7 +528,12 @@ void mermaid_update(Mermaid* m, float steerYaw, float steerPitch, float thrust, 
 
 	// --- body motion
 	float speed = v3len(m->vel);
-	if (swimMode) {
+	if (m->onLand) {
+		// the game walks her; she stays upright
+		m->vel = v3(0, 0, 0);
+		m->pitch *= expf(-5.0f * dt);
+		m->tilt += (0 - m->tilt) * (1 - expf(-6.0f * dt));
+	} else if (swimMode) {
 		m->yaw -= steerYaw * 1.9f * dt;
 		m->pitch = clampf(m->pitch + steerPitch * 1.3f * dt, -1.0f, 1.0f);
 		if (fabsf(steerPitch) < 0.1f) m->pitch *= 1.0f - 0.6f * dt;

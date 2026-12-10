@@ -11,6 +11,9 @@
 void custom_set_blob(const void* data, size_t size);
 bool custom_available(void);
 float custom_tail_len(void);
+// The princess form she takes on land (data/princess_model.bin), if bundled.
+bool custom_land_available(void);
+float custom_land_height(void); // her waist above the ground
 // Called by mermaid.c when look->model is set.
 void custom_update(Mermaid* m, float dt, float time, float ripple, float flutter);
 void custom_draw(const Mermaid* m, Frame3D* f);

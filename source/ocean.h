@@ -13,6 +13,14 @@
 #define OCEAN_SCHOOLS 6
 #define OCEAN_MAP 25              // map cells per side
 
+#define ISLAND_COUNT 4
+typedef struct { float x, z, r, h; const char* name; } Island;
+extern const Island ISLANDS[ISLAND_COUNT];
+// island she is standing on (dry or shallow), or -1
+int ocean_island_at(float x, float z);
+// keep a point outside the castle's towers; true if it was inside
+bool ocean_push_out(V3* p, float pad);
+
 enum { REGION_HOME, REGION_KELP, REGION_REEF, REGION_DROP, REGION_CANYON, REGIONS };
 extern const char* const REGION_NAMES[REGIONS];
 

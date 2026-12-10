@@ -138,7 +138,7 @@ static LightGeo light_geo(const Frame3D* f, V3 p, V3 n, bool twoSided)
 	float ndl = v3dot(n, Ld);
 	g.ndl = ndl < 0 ? 0 : ndl;
 	g.up = n.y * 0.5f + 0.5f;
-	g.caus = r3_caustic(p.x + p.y * 0.3f, p.z, L->time) * 0.55f * g.up;
+	g.caus = L->dry ? 0 : r3_caustic(p.x + p.y * 0.3f, p.z, L->time) * 0.55f * g.up;
 	V3 H = v3norm(v3add(Ld, V));
 	float nh = v3dot(n, H);
 	g.nh = nh < 0 ? 0 : nh;

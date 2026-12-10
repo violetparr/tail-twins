@@ -654,16 +654,25 @@ static void draw_ocean_ui(Game* g, DrawList* dl)
 	dl_tri(dl, v2(me.x + d.x * 7, me.y + d.y * 7), HEXC(0xFFFFFF), v2(me.x - d.x * 4 + sd.x * 4, me.y - d.y * 4 + sd.y * 4), UI_ACCENT,
 	       v2(me.x - d.x * 4 - sd.x * 4, me.y - d.y * 4 - sd.y * 4), UI_ACCENT);
 
+	for (int i = 0; i < ISLAND_COUNT; i++) {
+		V2 q = map_pt(ISLANDS[i].x, ISLANDS[i].z);
+		dl_text(dl, q.x, q.y - 10, 0.26f, HEXC(0xFFFFFF), TXT_CENTER | TXT_VCENTER, ISLANDS[i].name);
+	}
 	char s[48];
 	int reg = ocean_region(m->pos.x, m->pos.z);
-	dl_text(dl, 264, 36, 0.42f, UI_ACCENT, TXT_CENTER | TXT_VCENTER, REGION_NAMES[reg]);
+	int isl = m->onLand ? ocean_island_at(m->pos.x, m->pos.z) : -1;
+	dl_text(dl, 264, 36, 0.42f, UI_ACCENT, TXT_CENTER | TXT_VCENTER, isl >= 0 ? ISLANDS[isl].name : REGION_NAMES[reg]);
 	dl_circle(dl, v2(232, 62), 7, HEXC(0xFFF8FC), HEXC(0xE8C8E0), 12);
 	snprintf(s, sizeof s, "%d / %d", o->pearls, o->total);
 	dl_text(dl, 246, 62, 0.45f, UI_TEXT, TXT_VCENTER, s);
-	snprintf(s, sizeof s, "Depth %.0f m", fmaxf(0, OCEAN_SURFACE - m->pos.y));
+	if (m->onLand) snprintf(s, sizeof s, "On land");
+	else snprintf(s, sizeof s, "Depth %.0f m", fmaxf(0, OCEAN_SURFACE - m->pos.y));
 	dl_text(dl, 264, 84, 0.36f, UI_DIM, TXT_CENTER | TXT_VCENTER, s);
 	static const char* const HELP[5] = { G_CPAD " steer", "Hold " G_A " swim", "+ " G_Y " dash", G_B " go home", "L / R  twin" };
-	for (int i = 0; i < (custom_available() ? 4 : 5); i++) dl_text(dl, 216, 112 + i * 16, 0.36f, UI_DIM, TXT_VCENTER, HELP[i]);
+	static const char* const WALK[5] = { G_CPAD " walk & turn", "or hold " G_A, "+ " G_Y " run", "Into the sea:", "   tail again!" };
+	for (int i = 0; i < (custom_available() ? 4 : 5); i++) dl_text(dl, 216, 112 + i * 16, 0.36f, UI_DIM, TXT_VCENTER, m->onLand ? WALK[i] : HELP[i]);
+	if (m->onLand) dl_text(dl, 216, 176, 0.36f, UI_DIM, TXT_VCENTER, WALK[4]);
+	else if (custom_land_available()) dl_text(dl, 216, 176, 0.32f, UI_DIM, TXT_VCENTER, "Swim to an island!");
 	dl_text(dl, 264, 206, 0.32f, col_alpha(UI_PINK, 0.9f), TXT_CENTER | TXT_VCENTER, "Find all the pearls!");
 	if (g->toastT > 0) {
 		float a = clampf(g->toastT * 2, 0, 1);
@@ -770,10 +779,14 @@ static void set_swim(Game* g, bool on)
 		V3 p = ocean_spawn(&yaw);
 		mermaid_teleport(m, p, yaw);
 		m->openWater = true;
+		m->onLand = false;
+		m->legT = 0;
 		g->ocean.region = -1;
 	} else {
 		mermaid_teleport(m, STUDIO_POS, 0);
 		m->openWater = false;
+		m->onLand = false;
+		m->legT = 0;
 	}
 	g->nbubbles = 0;
 	g->painting = false;
@@ -800,7 +813,11 @@ static void update_camera(Game* g, const Input* in, float dt)
 {
 	Mermaid* m = &g->twins[g->sel];
 	V3 focus, eyeT;
-	if (g->swimMode) {
+	if (g->swimMode && m->onLand) {
+		V3 H = v3(sinf(m->yaw), 0, cosf(m->yaw));
+		focus = v3add(v3madd(m->pos, H, 0.8f), v3(0, 0.3f, 0));
+		eyeT = v3add(v3madd(m->pos, H, -3.4f), v3(0, 1.3f, 0));
+	} else if (g->swimMode) {
 		V3 H = v3(sinf(m->yaw), 0, cosf(m->yaw));
 		focus = v3add(v3madd(m->pos, H, 1.4f), v3(0, 0.25f, 0));
 		eyeT = v3add(v3madd(m->pos, H, -3.3f), v3(0, 1.15f, 0));
@@ -834,7 +851,10 @@ static void update_camera(Game* g, const Input* in, float dt)
 	if (g->swimMode) {
 		float gy = ocean_ground(eyeT.x, eyeT.z) + 0.45f;
 		if (eyeT.y < gy) eyeT.y = gy;
-		if (eyeT.y > OCEAN_SURFACE - 0.25f) eyeT.y = OCEAN_SURFACE - 0.25f;
+		ocean_push_out(&eyeT, 0.4f);
+		// never sit right in the waterline: either look from below it or above it
+		float sy = eyeT.y - OCEAN_SURFACE;
+		if (fabsf(sy) < 0.25f) eyeT.y = OCEAN_SURFACE + (sy > 0 || m->onLand ? 0.25f : -0.25f);
 	} else {
 		float r = sqrtf(eyeT.x * eyeT.x + eyeT.z * eyeT.z);
 		if (r > 5.0f) { eyeT.x *= 5.0f / r; eyeT.z *= 5.0f / r; }
@@ -871,7 +891,51 @@ void game_update(Game* g, const Input* in, float dt)
 	float sy = g->swimMode ? in->stickX : 0, sp = g->swimMode ? -in->stickY : 0;
 	if (g->wave > 0) g->wave = fmaxf(0, g->wave - dt * 0.7f);
 	m->partTarget = g->group == GROUP_PAINT && g->tab == TAB_TOP && g->paintBack ? 1.0f : 0.0f;
-	if (g->swimMode) ocean_steer(&g->ocean, m, dt);
+	if (g->swimMode && custom_land_available()) {
+		Ocean* o = &g->ocean;
+		float gh = ocean_ground(m->pos.x, m->pos.z);
+		if (!m->onLand && gh > OCEAN_SURFACE - 0.5f && ocean_island_at(m->pos.x, m->pos.z) >= 0) {
+			// she reaches the beach and rises out of the sea as a princess
+			m->onLand = true;
+			m->walkSpeed = 0;
+			o->sparkleT = 1.0f;
+			o->sparkleAt = m->headC;
+			int is = ocean_island_at(m->pos.x, m->pos.z);
+			snprintf(g->toast, sizeof(g->toast), "%s", ISLANDS[is].name);
+			g->toastT = 2.5f;
+		} else if (m->onLand) {
+			// tank controls, like swimming: the Circle Pad turns her and walks
+			float run = (in->held & BTN_Y) ? 3.6f : 2.0f;
+			float want = fmaxf(0, -in->stickY) * run;
+			if (in->held & BTN_A) want = fmaxf(want, run);
+			m->yaw -= in->stickX * 2.4f * dt;
+			m->walkSpeed += (want - m->walkSpeed) * (1 - expf(-6.0f * dt));
+			m->walkPhase += m->walkSpeed * 3.4f * dt;
+			V3 H = v3(sinf(m->yaw), 0, cosf(m->yaw));
+			V3 np = v3madd(m->pos, H, m->walkSpeed * dt);
+			float ng = ocean_ground(np.x, np.z);
+			ocean_push_out(&np, 0.45f); // walk round the castle walls
+			ng = ocean_ground(np.x, np.z);
+			if (ng > gh + 0.6f) np = m->pos; // too steep to climb
+			else gh = ng;
+			float bob = fabsf(fsin(m->walkPhase)) * 0.035f * clampf(m->walkSpeed / 2.0f, 0, 1);
+			np.y = fmaxf(gh, OCEAN_SURFACE - 1.2f) + custom_land_height() + bob;
+			m->pos = np;
+			if (gh < OCEAN_SURFACE - 1.0f) {
+				// she wades back into deep water and her tail returns
+				m->onLand = false;
+				m->pos.y = OCEAN_SURFACE - 0.8f;
+				m->vel = v3mul(H, 1.2f);
+				o->sparkleT = 1.0f;
+				o->sparkleAt = m->headC;
+				snprintf(g->toast, sizeof(g->toast), "Back into the sea!");
+				g->toastT = 2.0f;
+			}
+		}
+	}
+	m->legT += ((m->onLand ? 1.0f : 0.0f) - m->legT) * clampf(dt * 5.0f, 0, 1);
+	if (m->onLand) { thrust = 0; sy = sp = 0; }
+	if (g->swimMode && !m->onLand) ocean_steer(&g->ocean, m, dt);
 	mermaid_update(m, sy, sp, thrust, g->swimMode, STUDIO_POS, dt, g->time, g->wave * 1.2f);
 	if (g->swimMode) {
 		Ocean* o = &g->ocean;
@@ -923,7 +987,7 @@ void game_render(Game* g, Frame3D* top, DrawList* bot)
 	top->clear = RGBA((int)(top->light.fogR * 255), (int)(top->light.fogG * 255), (int)(top->light.fogB * 255), 255);
 	if (g->swimMode) {
 		ocean_draw(&g->ocean, top, g->time, g->twins[g->sel].pos);
-		world_draw_particles(g, top);
+		if (cam.eye.y < OCEAN_SURFACE) world_draw_particles(g, top);
 	} else world_draw(g, top);
 	mermaid_draw(&g->twins[g->sel], top);
 	r3_finish(top);

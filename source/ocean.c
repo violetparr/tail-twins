@@ -63,6 +63,45 @@ int ocean_region(float x, float z)
 	return best;
 }
 
+// ------------------------------------------------------------------ islands
+
+const Island ISLANDS[ISLAND_COUNT] = {
+	{ 14, 16, 12, 2.6f, "Rosewater Isle" },
+	{ -14, 62, 14, 2.2f, "Kelpwhisper Key" },
+	{ 66, -18, 10, 1.6f, "Coralbloom Atoll" },
+	{ -62, 34, 10, 4.2f, "Gull Rock" },
+};
+
+// Height of the island at (x, z), or far below the sea when there is none:
+// a grassy hill, a sandy beach right at the waterline, then a slope down to
+// the seabed.
+static float island_height(float x, float z, int* which)
+{
+	float best = -100;
+	if (which) *which = -1;
+	for (int i = 0; i < ISLAND_COUNT; i++) {
+		const Island* is = &ISLANDS[i];
+		float dx = x - is->x, dz = z - is->z;
+		float d2 = dx * dx + dz * dz;
+		if (d2 > is->r * is->r * 2.4f) continue;
+		float a = atan2f(dz, dx);
+		float r = is->r * (1 + 0.16f * (noise(cosf(a) * 1.7f + i * 5, sinf(a) * 1.7f) - 0.5f));
+		float d = sqrtf(d2) / r;
+		float hill = i == 3 ? 1 - smoothstepf(0.35f, 0.72f, d) : 1 - smoothstepf(0.05f, 0.75f, d);
+		float above = is->h * hill * (0.8f + 0.4f * noise(x * 0.2f + i, z * 0.2f));
+		float h = OCEAN_SURFACE + 0.35f * (1 - smoothstepf(0.6f, 0.8f, d)) + above - 7.5f * smoothstepf(0.78f, 1.5f, d);
+		if (h > best) { best = h; if (which) *which = i; }
+	}
+	return best;
+}
+
+int ocean_island_at(float x, float z)
+{
+	int w;
+	float h = island_height(x, z, &w);
+	return h > OCEAN_SURFACE - 0.6f ? w : -1;
+}
+
 static float ground_mix(float x, float z, const Mix* m)
 {
 	float h = -0.7f + (fbm(x * 0.04f, z * 0.04f) - 0.5f) * 2.4f + (noise(x * 0.3f, z * 0.3f) - 0.5f) * 0.3f;
@@ -74,7 +113,13 @@ static float ground_mix(float x, float z, const Mix* m)
 	h -= m->w[REGION_DROP] * smoothstepf(26, 56, m->r) * 16.0f;
 	float flat = 1 - smoothstepf(6, 13, m->r);
 	h += (-0.9f - h) * flat;
-	return fminf(h, OCEAN_SURFACE - 1.8f);
+	h = fminf(h, OCEAN_SURFACE - 1.8f);
+	float isl = island_height(x, z, NULL);
+	if (isl > h - 1.0f) { // smooth union with the seabed
+		float k = 1.0f, t = clampf(0.5f + 0.5f * (isl - h) / k, 0, 1);
+		h = h + (isl - h) * t + k * t * (1 - t) * 0.5f;
+	}
+	return h;
 }
 
 float ocean_ground(float x, float z)
@@ -92,7 +137,9 @@ static Col ground_col(const Mix* m, float h, float slope)
 		r += (c & 255) * m->w[k]; g += ((c >> 8) & 255) * m->w[k]; b += ((c >> 16) & 255) * m->w[k];
 	}
 	Col c = RGBA((int)r, (int)g, (int)b, 255);
-	c = col_lerp(c, HEXC(0x667680), smoothstepf(0.15f, 0.45f, slope));
+	c = col_lerp(c, HEXC(0xF0E2BA), smoothstepf(OCEAN_SURFACE - 3.5f, OCEAN_SURFACE - 1.2f, h)); // pale shallows and beach
+	c = col_lerp(c, HEXC(0x3E7E30), smoothstepf(OCEAN_SURFACE + 0.45f, OCEAN_SURFACE + 0.9f, h));  // grass
+	c = col_lerp(c, HEXC(0x667680), smoothstepf(0.15f, 0.45f, slope) * (h > OCEAN_SURFACE + 0.6f ? 0.6f : 1));
 	return col_lerp(c, HEXC(0x34485A), smoothstepf(-3, -14, h));
 }
 
@@ -169,6 +216,8 @@ void ocean_init(Ocean* o)
 				r += (mc & 255) * m.w[k]; gg += ((mc >> 8) & 255) * m.w[k]; b += ((mc >> 16) & 255) * m.w[k];
 			}
 			Col c = col_lerp(RGBA((int)r, (int)gg, (int)b, 255), HEXC(0x0A2A40), clampf((-1.0f - h) / 16.0f, 0, 0.7f));
+			if (h > OCEAN_SURFACE - 1.5f) c = HEXC(0xF4E6B8);
+			if (h > OCEAN_SURFACE + 0.5f) c = HEXC(0x5CB048);
 			if (sqrtf(x * x + z * z) > OCEAN_RADIUS) c = HEXC(0x061830);
 			o->map[j * OCEAN_MAP + i] = c;
 		}
@@ -209,7 +258,7 @@ void ocean_steer(Ocean* o, Mermaid* m, float dt)
 	float clear = 0.55f + 0.75f * (1 - m->tilt); // upright, her tail hangs lower
 	if (p.y < g + clear) m->vel.y += (g + clear - p.y) * 14 * dt;
 	if (p.y < g + 0.3f) { m->pos.y = g + 0.3f; if (m->vel.y < 0) m->vel.y = 0; }
-	if (p.y > OCEAN_SURFACE - 0.6f) m->vel.y -= (p.y - OCEAN_SURFACE + 0.6f) * 10 * dt;
+	if (p.y > OCEAN_SURFACE - 0.3f) m->vel.y -= (p.y - OCEAN_SURFACE + 0.3f) * 10 * dt; // she can surface
 	float r = sqrtf(p.x * p.x + p.z * p.z);
 	if (r > OCEAN_RADIUS - 4) m->vel = v3madd(m->vel, v3(p.x / r, 0, p.z / r), -(r - OCEAN_RADIUS + 4) * 6 * dt);
 }
@@ -239,6 +288,19 @@ bool ocean_collect(Ocean* o, const Mermaid* m)
 
 void ocean_lighting(Lighting* L, float time, float camY)
 {
+	L->time = time;
+	L->knee = 0;
+	if (camY > OCEAN_SURFACE) {
+		// above the waves: bright sun, blue sky, a soft sea haze at the horizon
+		L->dry = true;
+		L->sunDir = v3norm(v3(0.35f, -0.9f, -0.3f));
+		L->ambR = 0.6f; L->ambG = 0.64f; L->ambB = 0.72f;
+		L->sunR = 0.95f; L->sunG = 0.9f; L->sunB = 0.78f;
+		L->fogR = 0.74f; L->fogG = 0.87f; L->fogB = 0.96f;
+		L->fogDensity = 0.02f;
+		return;
+	}
+	L->dry = false;
 	float k = clampf((OCEAN_SURFACE - camY) / 22.0f, 0, 1);
 	L->sunDir = v3norm(v3(0.3f, -1.0f, -0.25f));
 	float sun = 1.0f - 0.65f * k, amb = 1.0f - 0.45f * k;
@@ -303,10 +365,12 @@ static void draw_terrain(Frame3D* f, V3 cam)
 			if (edge > 0) v.c = fog_col(f, p, v.c, edge);
 			V[j * (TN + 1) + i] = v;
 		}
+	int grass = r3_mat(f, TEX_WHITE, MODE_MODULATE, PASS_OPAQUE, 0); // no sand ripples on the grass
 	for (int j = 0; j < TN; j++)
 		for (int i = 0; i < TN; i++) {
 			int a = j * (TN + 1) + i;
-			r3_quad(f, mat, V[a], V[a + 1], V[a + TN + 2], V[a + TN + 1]);
+			bool g = H[(j + 1) * (TN + 3) + i + 1] > OCEAN_SURFACE + 0.7f && H[(j + 2) * (TN + 3) + i + 2] > OCEAN_SURFACE + 0.7f;
+			r3_quad(f, g ? grass : mat, V[a], V[a + 1], V[a + TN + 2], V[a + TN + 1]);
 		}
 }
 
@@ -438,7 +502,10 @@ static void draw_features(const Ocean* o, Frame3D* f, V3 cam, float t)
 			int reg = ocean_region(c.x, c.z);
 			int seed = cell_index(i, j);
 			float h1 = hashf(i, j, 1), h2 = hashf(i, j, 2);
+			if (c.y > OCEAN_SURFACE - 1.6f) reg = -1; // island shallows: no reef or kelp poking out of the sea
 			switch (reg) {
+			case -1:
+				break;
 			case REGION_KELP: {
 				int n = 5 + (int)(h1 * 4);
 				for (int k = 0; k < n && d < 24; k++) {
@@ -553,15 +620,193 @@ static void draw_shafts(Frame3D* f, V3 cam, float t)
 		}
 }
 
+
+// ------------------------------------------------------------------ above the waves
+
+static void draw_sky(Frame3D* f, V3 cam, float t)
+{
+	(void)t;
+	int mat = r3_mat(f, TEX_WHITE, MODE_MODULATE, PASS_OPAQUE, 0);
+	const Lighting* L = &f->light;
+	Col haze = RGBA((int)(L->fogR * 255), (int)(L->fogG * 255), (int)(L->fogB * 255), 255);
+	enum { RINGS = 5, SEGS = 14 };
+	const float R = 34.0f;
+	Vtx V[(RINGS + 1) * (SEGS + 1)];
+	for (int a = 0; a <= RINGS; a++) {
+		float el = -0.15f + (PI_F / 2 + 0.15f) * a / RINGS;
+		Col c = col_lerp(haze, HEXC(0x3A86D8), smoothstepf(0.0f, 1.2f, el));
+		for (int o = 0; o <= SEGS; o++) {
+			float az = TAU_F * o / SEGS;
+			V3 p = v3add(cam, v3(cosf(el) * sinf(az) * R, sinf(el) * R, cosf(el) * cosf(az) * R));
+			V[a * (SEGS + 1) + o] = vtx(p, 0, 0, c);
+		}
+	}
+	for (int a = 0; a < RINGS; a++)
+		for (int o = 0; o < SEGS; o++) {
+			int i = a * (SEGS + 1) + o;
+			r3_quad(f, mat, V[i], V[i + SEGS + 1], V[i + SEGS + 2], V[i + 1]);
+		}
+	int glow = r3_mat(f, TEX_GLOW, MODE_MODULATE, PASS_BLEND, 0);
+	V3 sun = v3madd(cam, L->sunDir, -30.0f);
+	r3_billboard(f, glow, sun, 9.0f, col_alpha(HEXC(0xFFF6D8), 0.9f));
+	r3_billboard(f, glow, sun, 3.0f, HEXC(0xFFFFF4));
+}
+
+// the sea seen from above: clear turquoise over the sand, deeper blue
+// further out, a glint of sun on the swell and foam along the beaches
+static void draw_sea_top(Frame3D* f, V3 cam, float t)
+{
+	int mat = r3_mat(f, TEX_WHITE, MODE_MODULATE, PASS_BLEND, 0);
+	enum { S = 12 };
+	const float cell = 4.5f;
+	float x0 = floorf(cam.x / cell) * cell - S / 2 * cell, z0 = floorf(cam.z / cell) * cell - S / 2 * cell;
+	static Vtx V[(S + 1) * (S + 1)];
+	float rmax = S / 2 * cell;
+	for (int j = 0; j <= S; j++)
+		for (int i = 0; i <= S; i++) {
+			float x = x0 + i * cell, z = z0 + j * cell;
+			float w1 = fsin(x * 0.5f + t * 1.2f), w2 = fcos(z * 0.45f - t * 0.9f);
+			V3 p = v3(x, OCEAN_SURFACE + 0.08f * (w1 + w2), z);
+			V3 n = v3norm(v3(-0.12f * fcos(x * 0.5f + t * 1.2f), 1, 0.1f * fsin(z * 0.45f - t * 0.9f)));
+			float depth = OCEAN_SURFACE - ocean_ground(x, z);
+			Col c = col_lerp(HEXC(0x8EE6DA), HEXC(0x1C6CA8), smoothstepf(0.5f, 6.0f, depth));
+			float a = 0.45f + 0.45f * smoothstepf(0.5f, 6.0f, depth);
+			Vtx v = r3_lit(f, p, n, 0, 0, c, 1, true, FINISH_GLOSS);
+			float foam = 1 - smoothstepf(0.0f, 0.6f, fabsf(depth - 0.15f));
+			if (foam > 0) v.c = col_lerp(v.c, HEXC(0xF8FFFF), foam * (0.6f + 0.4f * fsin(t * 2 + x + z)));
+			float edge = smoothstepf(rmax - 7, rmax - 0.5f, fmaxf(fabsf(x - cam.x), fabsf(z - cam.z)));
+			if (edge > 0) v.c = fog_col(f, p, v.c, edge);
+			a = a + (1 - a) * fmaxf(edge, foam * 0.6f);
+			v.c = col_alpha(v.c, a);
+			V[j * (S + 1) + i] = v;
+		}
+	for (int j = 0; j < S; j++)
+		for (int i = 0; i < S; i++) {
+			int a = j * (S + 1) + i;
+			r3_quad(f, mat, V[a], V[a + S + 1], V[a + S + 2], V[a + 1]);
+		}
+}
+
+static void quad2(Frame3D* f, int mat, Vtx a, Vtx b, Vtx c, Vtx d)
+{
+	r3_quad(f, mat, a, b, c, d); // faces aren't culled, so one side shows both
+}
+
+static void draw_palm(Frame3D* f, int mat, V3 base, float hgt, float lean, float t, int seed)
+{
+	V3 pts[5];
+	float r[5] = { 0.16f, 0.13f, 0.11f, 0.1f, 0.09f };
+	float a = hashf(seed, 1, 7) * TAU_F;
+	V3 dir = v3(cosf(a), 0, sinf(a));
+	for (int i = 0; i < 5; i++) {
+		float u = i / 4.0f;
+		pts[i] = v3add(base, v3add(v3mul(dir, lean * u * u + 0.04f * fsin(t * 0.8f + seed) * u), v3(0, hgt * u, 0)));
+	}
+	r3_tube(f, mat, pts, r, 5, v3(0, 0, 1), 5, HEXC(0x8E6C48), FINISH_MATTE);
+	V3 top = pts[4];
+	for (int k = 0; k < 7; k++) {
+		float fa = k * TAU_F / 7 + hashf(seed, k, 3);
+		V3 out = v3(cosf(fa), 0, sinf(fa)), side = v3(-sinf(fa), 0, cosf(fa));
+		float sw = 0.08f * fsin(t * 1.4f + k + seed);
+		V3 p0 = top, p1 = v3add(top, v3add(v3mul(out, 0.8f), v3(0, 0.25f + sw, 0))), p2 = v3add(top, v3add(v3mul(out, 1.6f), v3(0, -0.35f + sw, 0)));
+		Col c0 = r3_shade(f, p1, v3(0, 1, 0), HEXC(0x4E9A3A), 1, true), c1 = r3_shade(f, p2, v3(0, 1, 0), HEXC(0x7CC04C), 1, true);
+		quad2(f, mat, vtx(p0, 0, 0, c0), vtx(v3madd(p1, side, 0.32f), 0, 0, c0), vtx(v3madd(p2, side, 0.05f), 0, 0, c1), vtx(p2, 0, 0, c1));
+		quad2(f, mat, vtx(p0, 0, 0, c0), vtx(p2, 0, 0, c1), vtx(v3madd(p2, side, -0.05f), 0, 0, c1), vtx(v3madd(p1, side, -0.32f), 0, 0, c0));
+	}
+}
+
+// a little seaside castle for the princess: a round keep and two turrets
+typedef struct { float x, z, r, h; } Tower;
+static const Tower TOWERS[3] = { { 0, 0, 1.2f, 4.2f }, { -1.9f, 0.6f, 0.65f, 3.0f }, { 1.9f, 0.6f, 0.65f, 3.0f } };
+
+bool ocean_push_out(V3* p, float pad)
+{
+	bool hit = false;
+	const Island* is = &ISLANDS[0];
+	for (int i = 0; i < 3; i++) {
+		float cx = is->x + TOWERS[i].x, cz = is->z + TOWERS[i].z, r = TOWERS[i].r * 1.05f + pad;
+		float dx = p->x - cx, dz = p->z - cz, d = sqrtf(dx * dx + dz * dz);
+		if (d < r) {
+			if (d < 1e-4f) { dx = 0; dz = 1; d = 1; }
+			p->x = cx + dx / d * r;
+			p->z = cz + dz / d * r;
+			hit = true;
+		}
+	}
+	return hit;
+}
+
+static void draw_castle(Frame3D* f, int mat, V3 c, float t)
+{
+	const Tower* T = TOWERS;
+	for (int i = 0; i < 3; i++) {
+		V3 b = v3add(c, v3(T[i].x, -0.4f, T[i].z));
+		V3 wall[2] = { b, v3add(b, v3(0, T[i].h, 0)) };
+		float wr[2] = { T[i].r, T[i].r * 0.95f };
+		r3_tube(f, mat, wall, wr, 2, v3(0, 0, 1), 10, HEXC(0xF6D6E4), FINISH_SATIN);
+		V3 roof[2] = { wall[1], v3add(wall[1], v3(0, T[i].r * 1.6f, 0)) };
+		float rr[2] = { T[i].r * 1.25f, 0.02f };
+		r3_tube(f, mat, roof, rr, 2, v3(0, 0, 1), 10, HEXC(0xE0609A), FINISH_GLOSS);
+		// a pennant on the tip
+		V3 tip = roof[1];
+		float fl = fsin(t * 3 + i) * 0.1f;
+		Col fc = r3_shade(f, tip, v3(0, 0, 1), HEXC(0xF8E070), 1, true);
+		quad2(f, mat, vtx(tip, 0, 0, fc), vtx(v3add(tip, v3(0.5f, -0.1f + fl, 0.1f)), 0, 0, fc),
+		      vtx(v3add(tip, v3(0.5f, -0.2f + fl, 0.1f)), 0, 0, fc), vtx(v3add(tip, v3(0, -0.3f, 0)), 0, 0, fc));
+	}
+	// the door, facing the beach
+	Col dc = r3_shade(f, c, v3(0, 0, 1), HEXC(0x9A5A3A), 1, false);
+	V3 d0 = v3add(c, v3(0, -0.4f, 1.21f));
+	r3_quad(f, mat, vtx(v3add(d0, v3(-0.35f, 0, 0)), 0, 0, dc), vtx(v3add(d0, v3(0.35f, 0, 0)), 0, 0, dc),
+	        vtx(v3add(d0, v3(0.35f, 1.1f, 0)), 0, 0, dc), vtx(v3add(d0, v3(-0.35f, 1.1f, 0)), 0, 0, dc));
+}
+
+static void draw_islands(Frame3D* f, V3 cam, float t)
+{
+	if (cam.y < OCEAN_SURFACE) return; // from below, the waves hide them
+	int mat = r3_mat(f, TEX_WHITE, MODE_MODULATE, PASS_OPAQUE, 0);
+	int rock = r3_mat(f, TEX_SAND, MODE_MODULATE, PASS_OPAQUE, 0);
+	for (int i = 0; i < ISLAND_COUNT; i++) {
+		const Island* is = &ISLANDS[i];
+		if (v3dist(v3(is->x, cam.y, is->z), cam) > 34 + is->r) continue;
+		if (i == 0) {
+			V3 c = v3(is->x, ocean_ground(is->x, is->z), is->z);
+			draw_castle(f, mat, c, t);
+		}
+		if (i == 3) {
+			for (int k = 0; k < 4; k++) {
+				float a = k * 1.7f;
+				V3 b = v3(is->x + cosf(a) * is->r * 0.3f, 0, is->z + sinf(a) * is->r * 0.3f);
+				b.y = ocean_ground(b.x, b.z) - 0.3f;
+				draw_blob(f, rock, b, v3(1.4f, 1.6f + k * 0.4f, 1.2f), HEXC(0x8A8680), i * 10 + k, FINISH_MATTE);
+			}
+		}
+		int palms = i == 3 ? 2 : 6;
+		for (int k = 0; k < palms; k++) {
+			float a = k * TAU_F / palms + hashf(i, k, 5) * 0.8f;
+			float d = is->r * (0.38f + 0.2f * hashf(i, k, 6));
+			V3 b = v3(is->x + cosf(a) * d, 0, is->z + sinf(a) * d);
+			b.y = ocean_ground(b.x, b.z) - 0.1f;
+			if (b.y < OCEAN_SURFACE + 0.1f) continue;
+			draw_palm(f, mat, b, 3.2f + 1.4f * hashf(i, k, 7), 0.7f + 0.6f * hashf(i, k, 8), t, i * 16 + k);
+		}
+	}
+}
+
 void ocean_draw(const Ocean* o, Frame3D* f, float time, V3 player)
 {
 	V3 cam = f->cam.eye;
-	draw_surface(f, cam, time);
+	bool air = cam.y > OCEAN_SURFACE;
+	if (air) {
+		draw_sky(f, cam, time);
+		draw_sea_top(f, cam, time);
+	} else draw_surface(f, cam, time);
 	draw_terrain(f, cam);
 	if (v3dist(cam, v3(0, 0, -5)) < 30) draw_arch(f, r3_mat(f, TEX_SAND, MODE_MODULATE, PASS_OPAQUE, 0));
 	draw_features(o, f, cam, time);
+	draw_islands(f, cam, time);
 	draw_fish(o, f, time, player);
-	draw_shafts(f, cam, time);
+	if (!air) draw_shafts(f, cam, time);
 	if (o->sparkleT > 0) {
 		int glow = r3_mat(f, TEX_GLOW, MODE_MODULATE, PASS_BLEND, 0);
 		float k = o->sparkleT;

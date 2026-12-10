@@ -58,6 +58,10 @@ typedef struct {
 	Chain chair[8];       // hair chains of the imported model
 	bool chairInit;
 	bool openWater;       // swimming in the ocean: the game keeps her in bounds, not the grotto
+	bool onLand;          // walking on an island as a princess (the game moves her)
+	float legT;           // 0 mermaid .. 1 princess (she changes form at 0.5)
+	float walkPhase, walkSpeed;
+	uint8_t chairModel;   // which imported model her hair chains belong to
 	uint32_t key;
 } Mermaid;
 

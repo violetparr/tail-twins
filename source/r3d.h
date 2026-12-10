@@ -32,6 +32,7 @@ typedef struct {
 	float fogR, fogG, fogB, fogDensity;
 	float time;
 	float knee;          // light above this rolls off softly (0 = plain clipping)
+	bool dry;            // above water: no caustics
 } Lighting;
 
 // Per-vertex light result

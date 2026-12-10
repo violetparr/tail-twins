@@ -7,36 +7,68 @@
 #define MAX_INF 4
 #define MAX_CHAINS 8
 #define MAX_CHAIN_NODES 12
-#define MAX_SPHERES 12
+#define MAX_SPHERES 16
 #define MAX_BONES 112
 
 enum { B_BODY, B_HEAD, B_UP_R, B_UP_L, B_FO_R, B_FO_L, B_SH_R, B_SH_L, B_TAIL };
 
 typedef struct { V3 o, a, b, c; } Frame;
 
-static const uint8_t* blob;
-static size_t blobSize;
-static bool ok;
+// One imported model: the mermaid (kind 0) or the princess on land (kind 1).
+typedef struct {
+	const uint8_t* blob;
+	size_t blobSize;
+	bool ok, tried;
+	int nv, ntri, nchains, cnodes, nspheres, tailSegs;
+	float prm[16];
+	float* uv;          // nv * 2
+	uint8_t* bone;      // nv * 4
+	float* wt;          // nv * 4
+	V3* lp;             // nv * 4
+	V3* ln;             // nv * 4
+	uint16_t* idx;      // ntri * 3
+	V3 chainRest[MAX_CHAINS][MAX_CHAIN_NODES]; // head-local
+	V3 chainRef[MAX_CHAINS];
+	Sphere sphLocal[MAX_SPHERES];
+	Vtx* CV;
+} Model;
 
-static int nv, ntri, nchains, cnodes, nspheres, tailSegs;
-static float prm[16];
-static float* uv;          // nv * 2
-static uint8_t* bone;      // nv * 4
-static float* wt;          // nv * 4
-static V3* lp;             // nv * 4
-static V3* ln;             // nv * 4
-static uint16_t* idx;      // ntri * 3
-static V3 chainRest[MAX_CHAINS][MAX_CHAIN_NODES]; // head-local
-static V3 chainRef[MAX_CHAINS];
-static Sphere sphLocal[MAX_SPHERES];
+static Model models[2];
+static Model* M = &models[0]; // the model being worked on
+#define blob (M->blob)
+#define blobSize (M->blobSize)
+#define ok (M->ok)
+#define nv (M->nv)
+#define ntri (M->ntri)
+#define nchains (M->nchains)
+#define cnodes (M->cnodes)
+#define nspheres (M->nspheres)
+#define tailSegs (M->tailSegs)
+#define prm (M->prm)
+#define uv (M->uv)
+#define bone (M->bone)
+#define wt (M->wt)
+#define lp (M->lp)
+#define ln (M->ln)
+#define idx (M->idx)
+#define chainRest (M->chainRest)
+#define chainRef (M->chainRef)
+#define sphLocal (M->sphLocal)
+#define CV (M->CV)
 
 static Frame F[MAX_BONES];
-static Vtx* CV;
 
 void custom_set_blob(const void* data, size_t size)
 {
+	// the model's kind is stored in its header (params[12])
+	const size_t kindAt = 4 + 8 * 4 + 12 * 4;
+	float kind = 0;
+	if (data && size > kindAt + 4) memcpy(&kind, (const uint8_t*)data + kindAt, 4);
+	Model* keep = M;
+	M = &models[kind > 0.5f ? 1 : 0];
 	blob = data;
 	blobSize = size;
+	M = keep;
 }
 
 static size_t rd;
@@ -50,10 +82,9 @@ static bool take(void* dst, size_t n)
 
 static void parse(void)
 {
-	static bool tried;
-	if (tried) return;
-	tried = true;
-	if (!blob || blobSize < 100 || memcmp(blob, "TTM2", 4) != 0) return;
+	if (M->tried) return;
+	M->tried = true;
+	if (!blob || blobSize < 100 || memcmp(blob, "TTM3", 4) != 0) return;
 	rd = 4;
 	uint32_t h[8];
 	if (!take(h, sizeof h) || !take(prm, sizeof prm)) return;
@@ -61,9 +92,9 @@ static void parse(void)
 	int tw = (int)h[2], th = (int)h[3];
 	nchains = (int)h[4]; cnodes = (int)h[5]; nspheres = (int)h[6]; tailSegs = (int)h[7];
 	if (nv <= 0 || nv > 8000 || ntri <= 0 || nchains > MAX_CHAINS || cnodes > MAX_CHAIN_NODES || cnodes < 2 ||
-	    nspheres > MAX_SPHERES || tailSegs != TAIL_NODES - 1 || tw > 1024 || th > 1024)
+	    nspheres > MAX_SPHERES || (tailSegs != TAIL_NODES - 1 && tailSegs != 0) || tw > 1024 || th > 1024)
 		return;
-	if (B_TAIL + tailSegs + nchains * (cnodes - 1) > MAX_BONES) return;
+	if (B_TAIL + (tailSegs ? tailSegs : 1) + nchains * (cnodes - 1) > MAX_BONES) return;
 	uv = malloc(sizeof(float) * 2 * nv);
 	bone = malloc(4 * (size_t)nv);
 	wt = malloc(sizeof(float) * 4 * nv);
@@ -97,7 +128,8 @@ static void parse(void)
 		sphLocal[s].r = f4[3];
 	}
 	if (rd + (size_t)tw * th * 3 > blobSize) return;
-	Texture* t = &g_tex[TEX_MODEL];
+	int texId = M == &models[1] ? TEX_MODEL2 : TEX_MODEL;
+	Texture* t = &g_tex[texId];
 	Col* px = malloc(sizeof(Col) * tw * th);
 	if (!px) return;
 	for (int i = 0; i < tw * th; i++) {
@@ -109,17 +141,31 @@ static void parse(void)
 	t->w = tw;
 	t->h = th;
 	t->clamp = false;
-	tex_touch(TEX_MODEL);
+	tex_touch(texId);
 	ok = true;
 }
 
 bool custom_available(void)
 {
+	Model* keep = M;
+	M = &models[1];
 	parse();
-	return ok;
+	M = &models[0];
+	parse();
+	bool r = ok;
+	M = keep;
+	return r;
 }
 
-float custom_tail_len(void) { return custom_available() ? prm[0] : 1.0f; }
+// read a field of model k without disturbing the model being worked on
+#define MODEL_FIELD(k, expr) ({ Model* keep_ = M; M = &models[k]; __typeof__(expr) v_ = (expr); M = keep_; v_; })
+
+bool custom_land_available(void) { return custom_available() && MODEL_FIELD(1, ok); }
+float custom_land_height(void) { return custom_land_available() ? MODEL_FIELD(1, prm[13]) : 1.0f; }
+float custom_tail_len(void) { return custom_available() ? MODEL_FIELD(0, prm[0]) : 1.0f; }
+
+// The princess walks on land; the mermaid swims.
+static int pick(const Mermaid* m) { return m->legT > 0.5f && MODEL_FIELD(1, ok) ? 1 : 0; }
 
 static V3 pivot_world(const Mermaid* m) { return mermaid_local(m, v3(0, prm[1], prm[2])); }
 
@@ -133,6 +179,11 @@ static void arm_dirs(const Mermaid* m, float s, V3* d1, V3* d2)
 	float a1 = (0.13f + 0.04f * fsin(t * 1.1f + s)) * (1 - k) + 0.1f * k;
 	float f1 = (0.1f + 0.06f * fsin(t * 0.9f + s * 0.5f)) * (1 - k) - 0.12f * k;
 	float e = (0.35f + 0.12f * fsin(t * 1.3f + s)) * (1 - k) + 0.1f * k;
+	if (m->onLand) { // arms swing opposite her steps
+		float w = clampf(m->walkSpeed / 2.0f, 0, 1);
+		f1 += fsin(m->walkPhase) * s * 0.35f * w;
+		e += 0.15f * w;
+	}
 	*d1 = v3norm(v3(s * sinf(a1), -cosf(a1) * cosf(f1), sinf(f1)));
 	*d2 = v3norm(v3add(v3mul(*d1, cosf(e)), v3mul(v3(0, 0, 1), sinf(e))));
 }
@@ -170,6 +221,9 @@ static V3 hair_current(V3 p, float t)
 void custom_update(Mermaid* m, float dt, float time, float ripple, float flutter)
 {
 	if (!custom_available()) return;
+	M = &models[pick(m)];
+	if (m->chairModel != pick(m)) { m->chairModel = (uint8_t)pick(m); m->chairInit = false; }
+	bool land = M == &models[1];
 	const Look* l = m->look;
 	V3 pivotW = pivot_world(m);
 	if (!m->chairInit) {
@@ -188,7 +242,7 @@ void custom_update(Mermaid* m, float dt, float time, float ripple, float flutter
 	Sphere sph[MAX_SPHERES + 12];
 	int ns = 0;
 	for (int s = 0; s < nspheres; s++) { sph[ns].c = mermaid_local(m, sphLocal[s].c); sph[ns++].r = sphLocal[s].r; }
-	for (int i = 1; i <= 6; i++) { sph[ns].c = m->tail.p[i]; sph[ns++].r = 0.12f - 0.009f * i; }
+	for (int i = 1; i <= 6 && tailSegs; i++) { sph[ns].c = m->tail.p[i]; sph[ns++].r = 0.12f - 0.009f * i; }
 	Ellipsoid he = head_ellipsoid(m, pivotW);
 
 	// Weightless hair: no shape to spring back to past the roots, almost no
@@ -197,6 +251,15 @@ void custom_update(Mermaid* m, float dt, float time, float ripple, float flutter
 	float fl = l->hairFloat / 100.0f, soft = l->hairSoft / 100.0f, cur = l->finSoft / 100.0f;
 	float stiffBase = 0.02f * (1 - soft) + 0.0015f;
 	V3 drift = v3add(v3(0, (fl - 0.5f) * 1.2f, 0), v3mul(m->head.z, -0.08f)); // a little lift or sink, and away from her face
+	float fieldK = (0.12f + 0.8f * cur) * (0.6f + 0.8f * ripple), drag = 0.018f;
+	if (land) {
+		// out of the water her hair has weight: it hangs and swings as she
+		// walks, with only a light sea breeze through it
+		drift = v3add(v3(0, -3.5f, 0), v3mul(m->head.z, -0.15f));
+		fieldK = 0.2f + 0.3f * cur;
+		drag = 0.035f;
+		stiffBase = 0.03f * (1 - soft) + 0.004f;
+	}
 	for (int k = 0; k < nchains; k++) {
 		Chain* c = &m->chair[k];
 		V3 rest[CHAIN_MAX];
@@ -206,9 +269,9 @@ void custom_update(Mermaid* m, float dt, float time, float ripple, float flutter
 			float u = (float)j / (cnodes - 1);
 			stiff[j] = stiffBase * (1 - u) + (j == 1 ? 0.6f : j == 2 ? 0.1f : 0);
 		}
-		ChainParams p = { rest, stiff, drift, hair_current, (0.12f + 0.8f * cur) * (0.6f + 0.8f * ripple),
-		                  time + k * 0.7f, 0.018f, sph, ns, &he, 3,
-		                  bdir(&m->head, chainRef[k]), 0.1f + flutter * 0.6f, 1.6f + 1.8f * flutter, k * 1.1f, 0.3f };
+		ChainParams p = { rest, stiff, drift, hair_current, fieldK,
+		                  time + k * 0.7f, drag, sph, ns, &he, 3,
+		                  bdir(&m->head, chainRef[k]), (land ? 0.3f : 1.0f) * (0.1f + flutter * 0.6f), 1.6f + 1.8f * flutter, k * 1.1f, 0.3f };
 		chain_step(c, rest[0], &p, dt);
 #ifdef CUSTOM_NOPHYS
 		for (int j = 0; j < cnodes; j++) c->p[j] = c->o[j] = rest[j];
@@ -300,7 +363,19 @@ static void build_frames(const Mermaid* m)
 		fr->a = A; fr->b = v3mul(v3cross(Fw, A), s); fr->c = Fw;
 	}
 	for (int i = 0; i < tailSegs; i++) F[B_TAIL + i] = seg_frame(m->tail.p[i], m->tail.p[i + 1], m->body.x);
-	int base = B_TAIL + tailSegs;
+	if (!tailSegs) {
+		// the gown swings about her waist: it trails as she walks, rocks with
+		// her steps and stirs in the breeze
+		float w = clampf(m->walkSpeed / 2.0f, 0, 1);
+		float back = -0.12f * w + 0.03f * fsin(m->t * 0.9f);
+		float side = 0.07f * w * fsin(m->walkPhase) + 0.02f * fsin(m->t * 0.7f + 1.3f);
+		Frame* fr = &F[B_TAIL];
+		fr->o = m->pos;
+		fr->a = v3rot(v3rot(m->body.x, m->body.z, side), m->body.x, back);
+		fr->b = v3rot(v3rot(m->body.y, m->body.z, side), m->body.x, back);
+		fr->c = v3rot(v3rot(m->body.z, m->body.z, side), m->body.x, back);
+	}
+	int base = B_TAIL + (tailSegs ? tailSegs : 1);
 	for (int k = 0; k < nchains; k++) {
 		// carry each segment's sideways axis on to the next (parallel transport),
 		// so the hair never flips over when a lock floats out sideways
@@ -316,8 +391,10 @@ static void build_frames(const Mermaid* m)
 void custom_draw(const Mermaid* m, Frame3D* f)
 {
 	if (!custom_available() || !m->chairInit) return;
+	M = &models[pick(m)];
+	if (m->chairModel != pick(m)) return; // her hair catches up next frame
 	build_frames(m);
-	int mat = r3_mat(f, TEX_MODEL, MODE_MODULATE, PASS_OPAQUE, 0);
+	int mat = r3_mat(f, M == &models[1] ? TEX_MODEL2 : TEX_MODEL, MODE_MODULATE, PASS_OPAQUE, 0);
 	int fin = m->look->finish[FT_SKIN];
 	for (int v = 0; v < nv; v++) {
 		V3 p = v3(0, 0, 0), n = v3(0, 0, 0);

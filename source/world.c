@@ -14,6 +14,7 @@ void world_lighting(Lighting* L, float time)
 	L->fogDensity = 0.075f;
 	L->time = time;
 	L->knee = 0; // the grotto may glow; mermaids set their own
+	L->dry = false;
 }
 
 static float floor_h(float x, float z) { return FLOOR_Y + 0.05f * fsin(x * 1.3f) * fcos(z * 1.1f) + 0.03f * fsin(x * 3.1f + z * 2.3f); }
