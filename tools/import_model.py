@@ -1,35 +1,92 @@
 #!/usr/bin/env python3
-"""Turn a textured mermaid .glb (T-pose, Y up, facing +Z, tail at y=0, height 1)
-into data/custom_model.bin for Tail Twins.
+"""Turn a textured character model (T-pose, Y up, facing +Z, standing on y=0)
+into a model file for Tail Twins.
+
+  mermaid  : the swimming form, a .glb with a tail  -> data/custom_model.bin
+  princess : the walking form on islands, a .glb or .obj (with its .mtl and
+             texture) in a long gown                -> data/princess_model.bin
 
 It finds the hair from the texture colour, threads a few physics chains
-through it, and skins every vertex to the body, head, arms, tail segments and
-hair chains so the game can bend the model in real time.
+through it, and skins every vertex to the body, head, arms, tail (or skirt)
+and hair chains so the game can bend the model in real time.
 
-Usage: python3 tools/import_model.py tools/mermaid_model.glb data/custom_model.bin
-Needs numpy and Pillow.
+Usage: python3 tools/import_model.py mermaid  tools/mermaid_model.glb data/custom_model.bin
+       python3 tools/import_model.py princess tools/princess_model.obj data/princess_model.bin
+Needs numpy and Pillow. Heights below are in units of the model's height.
 """
 import colorsys
 import io
 import json
+import os
 import struct
 import sys
 
 import numpy as np
 from PIL import Image
 
-SCALE = 2.0          # model units -> metres
-Y_HIP = 0.57         # top of the tail (model units)
-Y_NECK = 0.815       # head pivot height (the neck, below the jaw)
-Y_ROOT = 0.87        # where the hair chains leave the head
-TAIL_SEGS = 13       # must match TAIL_NODES - 1 in mermaid.h
+CONFIGS = {
+    'mermaid': dict(kind=0, scale=2.0, hip=0.57, neck=0.815, root=0.87, head_c=0.915, hz=0.02,
+                    sh_x=0.08, el_x=0.215, hand_x=0.38, torso=(0.085, 0.065, 0.02), arm_band=(0.72, 0.8, 0.15),
+                    tail_segs=13, hair_lo=0.57),
+    'princess': dict(kind=1, scale=1.9, hip=0.58, neck=0.80, root=0.85, head_c=0.89, hz=0.01,
+                     sh_x=0.13, el_x=0.26, hand_x=0.40, torso=(0.12, 0.075, 0.0), arm_band=(0.64, 0.72, 0.2),
+                     tail_segs=0, hair_lo=0.40),
+}
 CHAIN_ANGLES = [-120, -80, -40, 0, 40, 80, 120]  # degrees around the head, 0 = straight back
 CHAIN_NODES = 9
 TEX = 512
 MAX_INF = 4
 
 B_BODY, B_HEAD, B_UP_R, B_UP_L, B_FO_R, B_FO_L, B_SH_R, B_SH_L, B_TAIL = 0, 1, 2, 3, 4, 5, 6, 7, 8
-B_HAIR = B_TAIL + TAIL_SEGS
+B_SKIRT = B_TAIL  # the princess has a skirt where the mermaid has her tail
+
+
+def load_obj(path):
+    """Positions, smooth normals, UVs (top-left origin) and triangles from a .obj + .mtl."""
+    vs, vts, faces, mtl = [], [], [], None
+    for line in open(path):
+        p = line.split()
+        if not p:
+            continue
+        if p[0] == 'v':
+            vs.append([float(x) for x in p[1:4]])
+        elif p[0] == 'vt':
+            vts.append([float(x) for x in p[1:3]])
+        elif p[0] == 'f':
+            idx = [(int(q.split('/')[0]) - 1, int(q.split('/')[1]) - 1) for q in p[1:]]
+            for k in range(1, len(idx) - 1):
+                faces.append((idx[0], idx[k], idx[k + 1]))
+        elif p[0] == 'mtllib':
+            mtl = os.path.join(os.path.dirname(path), p[1])
+    vs, vts = np.array(vs), np.array(vts)
+    key, P, UV, I = {}, [], [], []
+    for f in faces:
+        tri = []
+        for vi, ti in f:
+            if (vi, ti) not in key:
+                key[(vi, ti)] = len(P)
+                P.append(vs[vi])
+                UV.append([vts[ti][0], 1 - vts[ti][1]])
+            tri.append(key[(vi, ti)])
+        I.append(tri)
+    P, UV, I = np.array(P), np.array(UV), np.array(I)
+    # smooth normals shared by every copy of a position
+    pid = {}
+    for i, p in enumerate(P):
+        pid.setdefault(tuple(np.round(p, 6)), []).append(i)
+    acc = np.zeros_like(P)
+    fn = np.cross(P[I[:, 1]] - P[I[:, 0]], P[I[:, 2]] - P[I[:, 0]])
+    for t, n in zip(I, fn):
+        acc[t] += n
+    N = np.zeros_like(P)
+    for ids in pid.values():
+        s_ = acc[ids].sum(0)
+        N[ids] = s_ / (np.linalg.norm(s_) + 1e-12)
+    texfile = None
+    for line in open(mtl):
+        if line.split()[:1] == ['map_Kd']:
+            texfile = os.path.join(os.path.dirname(path), line.split()[1])
+    return P, N, UV, I, Image.open(texfile).convert('RGB')
 
 
 def load_glb(path):
@@ -68,9 +125,15 @@ def norm(v):
     return v / (np.linalg.norm(v) + 1e-12)
 
 
-def main(src, dst):
-    P, N, UV, I, tex = load_glb(src)
+def main(kind, src, dst):
+    cfg = CONFIGS[kind]
+    P, N, UV, I, tex = load_obj(src) if src.endswith('.obj') else load_glb(src)
+    P = P / P[:, 1].max()  # heights in units of the model's height
     nv = len(P)
+    SCALE, Y_HIP, Y_NECK, Y_ROOT = cfg['scale'], cfg['hip'], cfg['neck'], cfg['root']
+    TAIL_SEGS = cfg['tail_segs']
+    B_HAIR = B_TAIL + max(TAIL_SEGS, 1)
+    HZ = cfg['hz']
     small = tex.resize((TEX, TEX), Image.LANCZOS)
     T = np.asarray(small, dtype=np.float64) / 255
 
@@ -87,10 +150,10 @@ def main(src, dst):
     for t, h in zip(I, tri_hair):
         tv[t] += 1
         hv[t] += h
-    hair = (hv / np.maximum(tv, 1) >= 0.5) & (np.abs(P[:, 0]) < 0.2) & (P[:, 1] > Y_HIP)
-    # gold trim on her top is the same colour: below the head, hair only hangs behind her
-    hair &= (P[:, 1] > 0.77) | (P[:, 2] < 0.0)
-    hair &= (P[:, 1] > Y_NECK) | (P[:, 2] < 0.04)
+    hair = (hv / np.maximum(tv, 1) >= 0.5) & (np.abs(P[:, 0]) < 0.2) & (P[:, 1] > cfg['hair_lo'])
+    # gold trim on her clothes is the same colour: below the head, hair only hangs behind her
+    hair &= (P[:, 1] > Y_NECK - 0.045) | (P[:, 2] < HZ - 0.02)
+    hair &= (P[:, 1] > Y_NECK) | (P[:, 2] < HZ + 0.02)
 
     L = (P - np.array([0, Y_HIP, 0])) * SCALE  # body-local metres, hip at the origin
     loc = lambda y: (y - Y_HIP) * SCALE
@@ -98,16 +161,17 @@ def main(src, dst):
     # --- landmarks
     tl = Y_HIP * SCALE                    # tail length: hip down to the fluke tips
     pivot = np.array([0, loc(Y_NECK), 0.0])
-    arm = P[(P[:, 1] > 0.72) & (P[:, 1] < 0.8) & (P[:, 0] > 0.15)]
+    ab = cfg['arm_band']
+    arm = P[(P[:, 1] > ab[0]) & (P[:, 1] < ab[1]) & (P[:, 0] > ab[2])]
     arm_y, arm_z = arm[:, 1].mean(), arm[:, 2].mean()
-    SH_X, EL_X = 0.08, 0.215
+    SH_X, EL_X, HAND_X = cfg['sh_x'], cfg['el_x'], cfg['hand_x']
     shoulder = np.array([SH_X * SCALE, loc(arm_y), arm_z * SCALE])
     upper_len = (EL_X - SH_X) * SCALE
 
     # tail centreline nodes
     nodes = []
     for i in range(TAIL_SEGS + 1):
-        y = Y_HIP - i * Y_HIP / TAIL_SEGS
+        y = Y_HIP - i * Y_HIP / max(TAIL_SEGS, 1)
         s = P[(np.abs(P[:, 1] - y) < 0.03) & (np.abs(P[:, 0]) < 0.08) & ~hair]
         zc = (s[:, 2].min() + s[:, 2].max()) / 2 if len(s) else (nodes[-1][2] / SCALE if nodes else 0.03)
         nodes.append(np.array([0, loc(y), zc * SCALE]))
@@ -133,9 +197,10 @@ def main(src, dst):
         return (a, np.array([x, t, n]))
     for i in range(TAIL_SEGS):
         frames[B_TAIL + i] = seg_frame(nodes[i], nodes[i + 1], np.array([1, 0, 0.0]))
+    if TAIL_SEGS == 0:
+        frames[B_SKIRT] = (np.zeros(3), I3)  # swings about her waist
 
     # hair chains, threaded through the middle of the hair at each angle
-    HZ = 0.02  # head axis (model z)
     ang = np.degrees(np.arctan2(P[:, 0], -(P[:, 2] - HZ)))
     rad = np.hypot(P[:, 0], P[:, 2] - HZ)
     chains, refs, ends = [], [], []
@@ -203,21 +268,27 @@ def main(src, dst):
                     t = min(max(t, 0), CHAIN_NODES - 1)
                     for b, w in seg_weights(t, CHAIN_NODES - 1, B_HAIR + k * (CHAIN_NODES - 1)):
                         add(b, (1 - wh) * wk * w)
+        elif y < Y_HIP + 0.03 and TAIL_SEGS == 0:
+            # the gown: rigid at the waist, swinging more toward the hem
+            ws_ = float(smooth(Y_HIP + 0.02, Y_HIP - 0.4, y))
+            add(B_BODY, 1 - ws_)
+            add(B_SKIRT, ws_)
         elif y < Y_HIP + 0.03:
             wb = float(smooth(Y_HIP - 0.03, Y_HIP + 0.03, y))
             add(B_BODY, wb)
             t = min(max((Y_HIP - y) / (Y_HIP / TAIL_SEGS), 0), TAIL_SEGS)
             for b, w in seg_weights(t, TAIL_SEGS, B_TAIL):
                 add(b, (1 - wb) * w)
-        elif 0.69 < y < 0.84 and not (y > Y_NECK - 0.03 and abs(x) < 0.07):
+        elif arm_y - 0.067 < y < arm_y + 0.083 and not (y > Y_NECK - 0.03 and abs(x) < 0.07):
             # shoulders and arms: weight by distance to each bone's surface
             # (torso as an elliptic cylinder, arm bones as capsules), so the
             # skin bends round the shoulder instead of being cut at a line
             side = 1 if x > 0 else -1
             up, fo, sh = (B_UP_R, B_FO_R, B_SH_R) if x > 0 else (B_UP_L, B_FO_L, B_SH_L)
             q = np.array([abs(x), y, z])
-            d_body = (np.hypot(abs(x) / 0.085, (z - 0.02) / 0.065) - 1) * 0.07
-            J = np.array([SH_X, arm_y, arm_z]); E = np.array([EL_X, arm_y, arm_z]); Hn = np.array([0.38, arm_y, arm_z])
+            trx, trz, tzc = cfg['torso']
+            d_body = (np.hypot(abs(x) / trx, (z - tzc) / trz) - 1) * 0.07
+            J = np.array([SH_X, arm_y, arm_z]); E = np.array([EL_X, arm_y, arm_z]); Hn = np.array([HAND_X, arm_y, arm_z])
 
             def seg(a, b, r):
                 t = np.clip(np.dot(q - a, b - a) / np.dot(b - a, b - a), 0, 1)
@@ -253,7 +324,7 @@ def main(src, dst):
         infl.append(rec)
 
     # --- collision shapes for the hair chains
-    hc = np.array([0, loc(0.915), HZ * SCALE])
+    hc = np.array([0, loc(cfg['head_c']), HZ * SCALE])
     hd = P[(P[:, 1] > Y_NECK) & ~hair]
     hr = np.array([np.abs(hd[:, 0]).max(), (hd[:, 1].max() - hd[:, 1].min()) / 2, (hd[:, 2].max() - hd[:, 2].min()) / 2]) * SCALE
     allnodes = chains.reshape(-1, 3)
@@ -262,8 +333,8 @@ def main(src, dst):
     k = np.sqrt(((q / hr) ** 2).sum(1)).min()
     hr *= min(1.0, k * 0.97)
     spheres = []
-    for y in np.arange(Y_HIP + 0.02, Y_NECK, 0.04):
-        s = P[(np.abs(P[:, 1] - y) < 0.02) & ~hair & (np.abs(P[:, 0]) < 0.12)]
+    for y in np.arange(Y_HIP + 0.02 - (0.36 if TAIL_SEGS == 0 else 0), Y_NECK, 0.04):
+        s = P[(np.abs(P[:, 1] - y) < 0.02) & ~hair & (np.abs(P[:, 0]) < (0.3 if y < Y_HIP else 0.12))]
         if not len(s):
             continue
         zc = (s[:, 2].min() + s[:, 2].max()) / 2
@@ -274,9 +345,9 @@ def main(src, dst):
 
     # --- write
     params = [tl, pivot[1], pivot[2], shoulder[0], shoulder[1], shoulder[2], upper_len,
-              hc[1] - pivot[1], hc[2] - pivot[2], hr[0], hr[1], hr[2], 0, 0, 0, 0]
+              hc[1] - pivot[1], hc[2] - pivot[2], hr[0], hr[1], hr[2], cfg['kind'], Y_HIP * SCALE, 0, 0]
     out = bytearray()
-    out += b'TTM2'
+    out += b'TTM3'
     out += struct.pack('<8I', nv, len(I), TEX, TEX, len(CHAIN_ANGLES), CHAIN_NODES, len(spheres), TAIL_SEGS)
     out += struct.pack('<16f', *params)
     for v in range(nv):
@@ -305,4 +376,4 @@ def main(src, dst):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1], sys.argv[2])
+    main(sys.argv[1], sys.argv[2], sys.argv[3])
