@@ -3,6 +3,7 @@
 #include "../source/game.h"
 #include "../source/tex.h"
 #include "../source/custom.h"
+#include "../source/ocean.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -235,6 +236,69 @@ int main(int argc, char** argv)
 			fclose(f);
 		}
 	}
+	if (argc > 2 && strcmp(argv[2], "ocean") == 0) {
+		// A tour of the open ocean: each region, plus picking up a pearl.
+		if (system("mkdir -p /tmp/tt_ocean && rm -f /tmp/tt_ocean/*") != 0) return 1;
+		game_init(&game, "/tmp/tt_ocean", 5);
+		if (getenv("OMODEL")) game.looks[0].model = 1;
+		Input in;
+		const float dt = 1.0f / 60.0f;
+		struct { float x, z, yaw; const char* name; } spots[] = {
+			{ 0, -2.5f, 0, "o0_home" }, { -3, 34, 0.3f, "o1_kelp" }, { 34, 4, 1.4f, "o2_reef" },
+			{ -36, -2, -1.6f, "o3_canyon" }, { 4, -36, 3.0f, "o4_drop" },
+		};
+		memset(&in, 0, sizeof in);
+		in.down = BTN_A;
+		game_update(&game, &in, dt);
+		double cpuMs = 0; int frames = 0;
+		for (int k = 0; k < 5; k++) {
+			Mermaid* m = &game.twins[game.sel];
+			float y = ocean_ground(spots[k].x, spots[k].z) + 1.8f;
+			mermaid_teleport(m, v3(spots[k].x, y, spots[k].z), spots[k].yaw);
+			game.camInit = false;
+			for (int f = 0; f < 150; f++) {
+				memset(&in, 0, sizeof in);
+				in.held = f > 30 ? BTN_A : 0;
+				in.stickX = 0.15f;
+				struct timespec t0, t1;
+				clock_gettime(CLOCK_MONOTONIC, &t0);
+				game_update(&game, &in, dt);
+				game_render(&game, &top, &bot);
+				clock_gettime(CLOCK_MONOTONIC, &t1);
+				cpuMs += (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+				frames++;
+			}
+			shot(out, spots[k].name);
+		}
+		// swim into the nearest pearl
+		Ocean* o = &game.ocean;
+		Mermaid* m = &game.twins[game.sel];
+		for (int c = 0; c < OCEAN_CELLS * OCEAN_CELLS; c++) {
+			V3 p;
+			if (!ocean_pearl(o, c, &p) || v3dist(p, v3(0, p.y, 0)) > 30) continue;
+			mermaid_teleport(m, v3(p.x, p.y + 0.9f, p.z - 3.0f), 0);
+			game.camInit = false;
+			for (int f = 0; f < 50; f++) { memset(&in, 0, sizeof in); game_update(&game, &in, dt); }
+			game_render(&game, &top, &bot);
+			shot(out, "o5_pearl_near");
+			for (int f = 0; f < 200 && o->pearls == 0; f++) {
+				memset(&in, 0, sizeof in);
+				V3 to = v3sub(p, m->pos);
+				in.held = BTN_A;
+				in.stickY = to.y > 0.2f ? -0.6f : to.y < -0.2f ? 0.6f : 0;
+				float da = atan2f(to.x, to.z) - m->yaw;
+				while (da > PI_F) da -= TAU_F;
+				while (da < -PI_F) da += TAU_F;
+				in.stickX = clampf(-da * 2, -1, 1);
+				game_update(&game, &in, dt);
+			}
+			game_render(&game, &top, &bot);
+			shot(out, "o6_pearl_got");
+			break;
+		}
+		printf("ocean: %.2f ms/frame, pearls %d of %d\n", cpuMs / frames, o->pearls, o->total);
+		return 0;
+	}
 	if (argc > 2 && strcmp(argv[2], "custom") == 0) {
 		// The imported model: studio, hair close-up, back view, swimming.
 		game_init(&game, "", 3);
@@ -258,6 +322,7 @@ int main(int argc, char** argv)
 			clock_gettime(CLOCK_MONOTONIC, &t1);
 			cpuMs += (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
 			frames++;
+			if (getenv("CSEQ") && fr % 30 == 0) { char nm[16]; snprintf(nm, sizeof nm, "s%02d", fr / 30); shot(out, nm); }
 			static const int SHOTS[] = { 60 * 2, 60 * 4 + 30, 60 * 6, 60 * 8, 60 * 10, 60 * 12 - 1 };
 			for (int k = 0; k < 6; k++)
 				if (fr == SHOTS[k]) { char nm[16]; snprintf(nm, sizeof nm, "c%d", k); shot(out, nm); }
