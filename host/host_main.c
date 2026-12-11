@@ -143,24 +143,32 @@ static void draw_tri3(const Frame3D* f, const Tri3* t, const Material* m, V3 eye
 // Levels as the 3DS level shader draws them: baked colour x tint, fogged.
 static void draw_level(const Frame3D* f, const LevelDraw* d, V3 eye)
 {
-	static const Level* converted;
-	static Col* px;
+	static const Level* conv[2];
+	static Col* pxs[2];
+	static int next;
 	const Level* L = d->L;
-	if (converted != L) {
+	int slot = conv[0] == L ? 0 : conv[1] == L ? 1 : -1;
+	if (slot < 0) {
+		slot = next;
+		next ^= 1;
+		conv[slot] = L;
 		int n = L->texSize * L->texSize;
-		px = realloc(px, sizeof(Col) * n);
+		Col* px = pxs[slot] = realloc(pxs[slot], sizeof(Col) * n);
 		for (int i = 0; i < n; i++) {
 			uint16_t c = L->tex565[i];
 			px[i] = RGBA(((c >> 11) & 31) * 255 / 31, ((c >> 5) & 63) * 255 / 63, (c & 31) * 255 / 31, 255);
 		}
-		converted = L;
 	}
-	g_tex[TEX_LEVEL].px = px;
+	g_tex[TEX_LEVEL].px = pxs[slot];
 	g_tex[TEX_LEVEL].w = g_tex[TEX_LEVEL].h = L->texSize;
 	g_tex[TEX_LEVEL].clamp = true;
 	Material m = { TEX_LEVEL, MODE_MODULATE, PASS_OPAQUE, 0, 0 };
 	const Lighting* lt = &f->light;
-	for (int i = 0; i < L->ntri; i++) {
+	for (int ci = 0; ci < L->nchunks; ci++) {
+	const LevelChunk* ch = &L->chunks[ci];
+	if (!ch->count || !r3_visible(f, level_world(L, ch->c), ch->r * L->scale)) continue;
+	for (int oi = ch->first; oi < ch->first + ch->count; oi++) {
+		int i = L->order[oi];
 		Tri3 t;
 		bool near = false;
 		for (int k = 0; k < 3; k++) {
@@ -178,6 +186,7 @@ static void draw_level(const Frame3D* f, const LevelDraw* d, V3 eye)
 			t.v[k] = vtx(p, v->u, v->v, RGBA((int)(fminf(rgb[0], 1) * 255), (int)(fminf(rgb[1], 1) * 255), (int)(fminf(rgb[2], 1) * 255), 255));
 		}
 		if (near) draw_tri3(f, &t, &m, eye);
+	}
 	}
 }
 
@@ -278,7 +287,7 @@ int main(int argc, char** argv)
 		// the bundled model, as the 3DS build links it in
 		static const char* const FILES[] = { "data/custom_model.bin", "data/princess_model.bin", "data/princess2_model.bin",
 		                                     "data/mermaid2_model.bin", "data/merlady_model.bin", "data/merman_model.bin",
-		                                     "data/castle_level.bin" };
+		                                     "data/castle_level.bin", "data/castle_far.bin" };
 		for (int k = 0; k < (int)(sizeof FILES / sizeof FILES[0]); k++) {
 			FILE* f = fopen(FILES[k], "rb");
 			if (!f) continue;
@@ -288,10 +297,58 @@ int main(int argc, char** argv)
 			uint8_t* blob = malloc((size_t)n);
 			if (blob && fread(blob, 1, (size_t)n, f) == (size_t)n) {
 				if (strstr(FILES[k], "_level")) ocean_set_castle(blob, (size_t)n);
+				else if (strstr(FILES[k], "_far")) ocean_set_castle_far(blob, (size_t)n);
 				else custom_set_blob(blob, (size_t)n);
 			}
 			fclose(f);
 		}
+	}
+	if (argc > 2 && strcmp(argv[2], "bench") == 0) {
+		// How much work each frame hands the 3DS: the opening cutscene, then
+		// walking about Coralbloom among the folk.
+		if (system("mkdir -p /tmp/tt_bench && rm -f /tmp/tt_bench/*") != 0) return 1;
+		game_init(&game, "/tmp/tt_bench", 5);
+		Input in;
+		const float dt = 1.0f / 60.0f;
+		memset(&in, 0, sizeof in);
+		in.down = BTN_A;
+		game_update(&game, &in, dt);
+		for (int phase = 0; phase < 2; phase++) {
+			double cpu = 0, upd = 0, tris = 0, lvl = 0, culled = 0; int frames = 0, peakT = 0, peakL = 0;
+			for (int fr = 0; fr < 60 * 200; fr++) {
+				memset(&in, 0, sizeof in);
+				if (phase == 0) {
+					if (!game.story.active) break;
+					if (game.story.lineDone && game.story.lineT > 0.8f && (fr % 2)) in.down = BTN_A;
+				} else {
+					if (fr > 60 * 30) break;
+					in.stickY = -0.8f; in.stickX = 0.35f * sinf(fr * 0.01f);
+					if (fr % 600 > 400) in.held = BTN_R;
+				}
+				struct timespec t0, t1;
+				clock_gettime(CLOCK_MONOTONIC, &t0);
+				game_update(&game, &in, dt);
+				struct timespec tm;
+				clock_gettime(CLOCK_MONOTONIC, &tm);
+				upd += (tm.tv_sec - t0.tv_sec) * 1000.0 + (tm.tv_nsec - t0.tv_nsec) / 1e6;
+				game_render(&game, &top, &bot, &topov);
+				clock_gettime(CLOCK_MONOTONIC, &t1);
+				cpu += (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+				int lt = 0;
+				for (int li = 0; li < top.nlevel; li++) {
+					const Level* L = top.levels[li].L;
+					for (int c = 0; c < L->nchunks; c++)
+						if (L->chunks[c].count && r3_visible(&top, level_world(L, L->chunks[c].c), L->chunks[c].r * L->scale)) lt += L->chunks[c].count;
+				}
+				tris += top.ntri; lvl += lt; culled += top.culled; frames++;
+				if (top.ntri > peakT) peakT = top.ntri;
+				if (lt > peakL) peakL = lt;
+			}
+			printf("update %.2f ms of ", upd / frames);
+			printf("%s: %d frames, cpu %.2f ms, dynamic tris avg %.0f peak %d, level tris avg %.0f peak %d, culled avg %.0f\n",
+			       phase ? "walking" : "cutscene", frames, cpu / frames, tris / frames, peakT, lvl / frames, peakL, culled / frames);
+		}
+		return 0;
 	}
 	if (argc > 2 && strcmp(argv[2], "story") == 0) {
 		// The opening cutscene from a new game, then a chat with the folk.
