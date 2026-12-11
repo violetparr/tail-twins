@@ -24,17 +24,35 @@ import sys
 import numpy as np
 from PIL import Image
 
+GOLD = (0.09, 0.19, 0.35, 0.45)     # hair colour: hue range, min saturation, min value
+AUBURN = (0.015, 0.085, 0.45, 0.35)
+HOOD = (0.82, 0.97, 0.25, 0.35)      # the mer-lady's pink hood flows like hair
+SEVEN = [-120, -80, -40, 0, 40, 80, 120]
 CONFIGS = {
+    # the heroine
     'mermaid': dict(kind=0, scale=2.0, hip=0.57, neck=0.815, root=0.87, head_c=0.915, hz=0.02,
                     sh_x=0.08, el_x=0.215, hand_x=0.38, torso=(0.085, 0.065, 0.02), arm_band=(0.72, 0.8, 0.15),
                     tail_segs=13, hair_lo=0.57),
     'princess': dict(kind=1, scale=1.9, hip=0.58, neck=0.80, root=0.85, head_c=0.89, hz=0.01,
                      sh_x=0.13, el_x=0.26, hand_x=0.40, torso=(0.12, 0.075, 0.0), arm_band=(0.64, 0.72, 0.2),
                      tail_segs=0, hair_lo=0.40),
+    # her friend, the princess the sea witch steals
+    'princess2': dict(kind=2, scale=1.85, hip=0.60, neck=0.805, root=0.87, head_c=0.89, hz=0.0,
+                      sh_x=0.12, el_x=0.25, hand_x=0.40, torso=(0.11, 0.07, 0.0), arm_band=(0.66, 0.74, 0.2),
+                      tail_segs=0, hair_lo=0.72, hair_col=AUBURN),
+    'mermaid2': dict(kind=3, scale=1.95, hip=0.60, neck=0.81, root=0.88, head_c=0.90, hz=0.01,
+                     sh_x=0.09, el_x=0.20, hand_x=0.32, torso=(0.085, 0.065, 0.0), arm_band=(0.71, 0.78, 0.15),
+                     tail_segs=13, hair_lo=0.62, hair_col=AUBURN),
+    # the island folk
+    'merlady': dict(kind=4, scale=1.25, hip=0.45, neck=0.69, root=0.93, head_c=0.84, hz=0.06,
+                    sh_x=0.16, el_x=0.32, hand_x=0.50, torso=(0.17, 0.14, 0.05), arm_band=(0.56, 0.64, 0.25),
+                    tail_segs=0, hair_lo=0.30, hair_col=HOOD, chains=[-50, -25, 0, 25, 50], hair_xmax=0.32,
+                    hair_back=True, tex=256),
+    'merman': dict(kind=5, scale=1.95, hip=0.55, neck=0.84, root=0.95, head_c=0.91, hz=-0.02,
+                   sh_x=0.15, el_x=0.31, hand_x=0.50, torso=(0.14, 0.08, -0.02), arm_band=(0.68, 0.76, 0.25),
+                   tail_segs=0, hair_lo=2.0, chains=[], rigid_legs=True, tex=256),
 }
-CHAIN_ANGLES = [-120, -80, -40, 0, 40, 80, 120]  # degrees around the head, 0 = straight back
 CHAIN_NODES = 9
-TEX = 512
 MAX_INF = 4
 
 B_BODY, B_HEAD, B_UP_R, B_UP_L, B_FO_R, B_FO_L, B_SH_R, B_SH_L, B_TAIL = 0, 1, 2, 3, 4, 5, 6, 7, 8
@@ -127,6 +145,9 @@ def norm(v):
 
 def main(kind, src, dst):
     cfg = CONFIGS[kind]
+    TEX = cfg.get('tex', 512)
+    CHAIN_ANGLES = cfg.get('chains', SEVEN)
+    hue0, hue1, sat0, val0 = cfg.get('hair_col', GOLD)
     P, N, UV, I, tex = load_obj(src) if src.endswith('.obj') else load_glb(src)
     P = P / P[:, 1].max()  # heights in units of the model's height
     nv = len(P)
@@ -144,16 +165,20 @@ def main(kind, src, dst):
         return T[y, x]
     C = np.stack([samp(UV[I[:, k]]) for k in range(3)] + [samp(UV[I].mean(1))]).mean(0)
     hsv = np.array([colorsys.rgb_to_hsv(*c) for c in C])
-    tri_hair = (hsv[:, 0] > 0.09) & (hsv[:, 0] < 0.19) & (hsv[:, 1] > 0.35) & (hsv[:, 2] > 0.45)
+    tri_hair = (hsv[:, 0] > hue0) & (hsv[:, 0] < hue1) & (hsv[:, 1] > sat0) & (hsv[:, 2] > val0)
     hv = np.zeros(nv)
     tv = np.zeros(nv)
     for t, h in zip(I, tri_hair):
         tv[t] += 1
         hv[t] += h
-    hair = (hv / np.maximum(tv, 1) >= 0.5) & (np.abs(P[:, 0]) < 0.2) & (P[:, 1] > cfg['hair_lo'])
+    hair = (hv / np.maximum(tv, 1) >= 0.5) & (np.abs(P[:, 0]) < cfg.get('hair_xmax', 0.2)) & (P[:, 1] > cfg['hair_lo'])
     # gold trim on her clothes is the same colour: below the head, hair only hangs behind her
     hair &= (P[:, 1] > Y_NECK - 0.045) | (P[:, 2] < HZ - 0.02)
     hair &= (P[:, 1] > Y_NECK) | (P[:, 2] < HZ + 0.02)
+    if cfg.get('hair_back'):
+        hair &= P[:, 2] < HZ - 0.03  # only what hangs down her back
+    if not CHAIN_ANGLES:
+        hair[:] = False
 
     L = (P - np.array([0, Y_HIP, 0])) * SCALE  # body-local metres, hip at the origin
     loc = lambda y: (y - Y_HIP) * SCALE
@@ -219,7 +244,7 @@ def main(kind, src, dst):
         cp = [np.array([out[0] * r, loc(y), (HZ + out[2] * r) * SCALE]) * np.array([SCALE, 1, 1]) for y, r in pts]
         chains.append(np.array(cp))
         refs.append(out)
-    chains = np.array(chains)
+    chains = np.array(chains).reshape(len(CHAIN_ANGLES), CHAIN_NODES, 3)
     for k in range(len(CHAIN_ANGLES)):
         ref = refs[k]  # carried down the chain (parallel transport), as the game does
         for j in range(CHAIN_NODES - 1):
@@ -268,6 +293,8 @@ def main(kind, src, dst):
                     t = min(max(t, 0), CHAIN_NODES - 1)
                     for b, w in seg_weights(t, CHAIN_NODES - 1, B_HAIR + k * (CHAIN_NODES - 1)):
                         add(b, (1 - wh) * wk * w)
+        elif y < Y_HIP + 0.03 and TAIL_SEGS == 0 and cfg.get('rigid_legs'):
+            add(B_BODY, 1.0)  # he stands on his own two feet
         elif y < Y_HIP + 0.03 and TAIL_SEGS == 0:
             # the gown: rigid at the waist, swinging more toward the hem
             ws_ = float(smooth(Y_HIP + 0.02, Y_HIP - 0.4, y))
@@ -330,8 +357,9 @@ def main(kind, src, dst):
     allnodes = chains.reshape(-1, 3)
     # shrink the head so every rest node sits outside it
     q = (allnodes[:, None] if False else allnodes) - (hc - pivot) - pivot
-    k = np.sqrt(((q / hr) ** 2).sum(1)).min()
-    hr *= min(1.0, k * 0.97)
+    if len(allnodes):
+        k = np.sqrt(((q / hr) ** 2).sum(1)).min()
+        hr *= min(1.0, k * 0.97)
     spheres = []
     for y in np.arange(Y_HIP + 0.02 - (0.36 if TAIL_SEGS == 0 else 0), Y_NECK, 0.04):
         s = P[(np.abs(P[:, 1] - y) < 0.02) & ~hair & (np.abs(P[:, 0]) < (0.3 if y < Y_HIP else 0.12))]
@@ -340,7 +368,7 @@ def main(kind, src, dst):
         zc = (s[:, 2].min() + s[:, 2].max()) / 2
         c = np.array([0, loc(y), zc * SCALE])
         rb = np.hypot(s[:, 0], s[:, 2] - zc).max() * SCALE * 0.85
-        dn = np.linalg.norm(allnodes - c, axis=1).min()
+        dn = np.linalg.norm(allnodes - c, axis=1).min() if len(allnodes) else rb
         spheres.append((c, min(rb, dn * 0.97)))
 
     # --- write
