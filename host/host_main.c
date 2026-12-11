@@ -96,14 +96,11 @@ static void raster_tri(const SV* p, const Material* m, bool writeZ, bool alphaTe
 		}
 }
 
-static void render3d(const Frame3D* f, float eyeShift)
+static void draw_tri3(const Frame3D* f, const Tri3* t, const Material* m, V3 eye)
 {
 	const Camera* c = &f->cam;
-	V3 eye = v3madd(c->eye, c->right, eyeShift);
 	float th = tanf(c->fovy * 0.5f), aspect = 400.0f / 240.0f, nearZ = 0.03f;
-	for (int oi = 0; oi < f->ntri; oi++) {
-		const Tri3* t = &f->tris[f->order[oi]];
-		const Material* m = &f->mats[t->mat];
+	{
 		// view space
 		float vx[3], vy[3], vz[3];
 		for (int k = 0; k < 3; k++) {
@@ -127,7 +124,7 @@ static void render3d(const Frame3D* f, float eyeShift)
 				np++;
 			}
 		}
-		if (np < 3) continue;
+		if (np < 3) return;
 		SV sv[4];
 		for (int k = 0; k < np; k++) {
 			float z = poly[k][2];
@@ -140,6 +137,58 @@ static void render3d(const Frame3D* f, float eyeShift)
 		SV tri[3] = { sv[0], sv[1], sv[2] };
 		raster_tri(tri, m, !blend, m->pass == PASS_CUTOUT);
 		if (np == 4) { SV tri2[3] = { sv[0], sv[2], sv[3] }; raster_tri(tri2, m, !blend, m->pass == PASS_CUTOUT); }
+	}
+}
+
+// Levels as the 3DS level shader draws them: baked colour x tint, fogged.
+static void draw_level(const Frame3D* f, const LevelDraw* d, V3 eye)
+{
+	static const Level* converted;
+	static Col* px;
+	const Level* L = d->L;
+	if (converted != L) {
+		int n = L->texSize * L->texSize;
+		px = realloc(px, sizeof(Col) * n);
+		for (int i = 0; i < n; i++) {
+			uint16_t c = L->tex565[i];
+			px[i] = RGBA(((c >> 11) & 31) * 255 / 31, ((c >> 5) & 63) * 255 / 63, (c & 31) * 255 / 31, 255);
+		}
+		converted = L;
+	}
+	g_tex[TEX_LEVEL].px = px;
+	g_tex[TEX_LEVEL].w = g_tex[TEX_LEVEL].h = L->texSize;
+	g_tex[TEX_LEVEL].clamp = true;
+	Material m = { TEX_LEVEL, MODE_MODULATE, PASS_OPAQUE, 0, 0 };
+	const Lighting* lt = &f->light;
+	for (int i = 0; i < L->ntri; i++) {
+		Tri3 t;
+		bool near = false;
+		for (int k = 0; k < 3; k++) {
+			const LevelVtx* v = &L->v[i * 3 + k];
+			V3 p = level_world(L, v3(v->x, v->y, v->z));
+			float dist = v3dist(p, eye);
+			if (dist < f->farZ) near = true;
+			float fog = 1.0f - exp2f(-dist * lt->fogDensity * 1.4427f);
+			float rgb[3];
+			const float fc[3] = { lt->fogR, lt->fogG, lt->fogB };
+			for (int q = 0; q < 3; q++) {
+				float base = v->c[q] / 255.0f * d->tint[q];
+				rgb[q] = base + (fc[q] - base) * fog;
+			}
+			t.v[k] = vtx(p, v->u, v->v, RGBA((int)(fminf(rgb[0], 1) * 255), (int)(fminf(rgb[1], 1) * 255), (int)(fminf(rgb[2], 1) * 255), 255));
+		}
+		if (near) draw_tri3(f, &t, &m, eye);
+	}
+}
+
+static void render3d(const Frame3D* f, float eyeShift)
+{
+	const Camera* c = &f->cam;
+	V3 eye = v3madd(c->eye, c->right, eyeShift);
+	for (int i = 0; i < f->nlevel; i++) draw_level(f, &f->levels[i], eye);
+	for (int oi = 0; oi < f->ntri; oi++) {
+		const Tri3* t = &f->tris[f->order[oi]];
+		draw_tri3(f, t, &f->mats[t->mat], eye);
 	}
 }
 
@@ -203,6 +252,7 @@ static void dump_text(const DrawList* dl, const char* path)
 static Game game;
 static Frame3D top;
 static DrawList bot;
+static DrawList topov; // letterbox, subtitles and fades over the top screen
 
 static void tap(Input* in, int x, int y) { in->touch = in->touchDown = true; in->tx = x; in->ty = y; }
 
@@ -211,8 +261,9 @@ static void shot(const char* out, const char* name)
 	char p[256];
 	fb_new(400, 240, top.clear);
 	render3d(&top, 0);
+	render2d(&topov);
 	snprintf(p, sizeof p, "%s/%s_top.ppm", out, name); save_ppm(p);
-	snprintf(p, sizeof p, "%s/%s_top.txt", out, name); FILE* f = fopen(p, "w"); fclose(f);
+	snprintf(p, sizeof p, "%s/%s_top.txt", out, name); dump_text(&topov, p);
 	fb_new(320, 240, 0);
 	render2d(&bot);
 	snprintf(p, sizeof p, "%s/%s_bot.ppm", out, name); save_ppm(p);
@@ -225,17 +276,68 @@ int main(int argc, char** argv)
 	const char* out = argc > 1 ? argv[1] : "frames";
 	{
 		// the bundled model, as the 3DS build links it in
-		static const char* const FILES[2] = { "data/custom_model.bin", "data/princess_model.bin" };
-		for (int k = 0; k < 2; k++) {
+		static const char* const FILES[] = { "data/custom_model.bin", "data/princess_model.bin", "data/princess2_model.bin",
+		                                     "data/mermaid2_model.bin", "data/merlady_model.bin", "data/merman_model.bin",
+		                                     "data/castle_level.bin" };
+		for (int k = 0; k < (int)(sizeof FILES / sizeof FILES[0]); k++) {
 			FILE* f = fopen(FILES[k], "rb");
 			if (!f) continue;
 			fseek(f, 0, SEEK_END);
 			long n = ftell(f);
 			fseek(f, 0, SEEK_SET);
 			uint8_t* blob = malloc((size_t)n);
-			if (blob && fread(blob, 1, (size_t)n, f) == (size_t)n) custom_set_blob(blob, (size_t)n);
+			if (blob && fread(blob, 1, (size_t)n, f) == (size_t)n) {
+				if (strstr(FILES[k], "_level")) ocean_set_castle(blob, (size_t)n);
+				else custom_set_blob(blob, (size_t)n);
+			}
 			fclose(f);
 		}
+	}
+	if (argc > 2 && strcmp(argv[2], "story") == 0) {
+		// The opening cutscene from a new game, then a chat with the folk.
+		// STEP=n renders every n-th frame; FAST=1 presses A as soon as a line is typed.
+		if (system("mkdir -p /tmp/tt_story && rm -f /tmp/tt_story/*") != 0) return 1;
+		game_init(&game, "/tmp/tt_story", 5);
+		int step = getenv("STEP") ? atoi(getenv("STEP")) : 15;
+		bool fast = getenv("FAST") != NULL;
+		Input in;
+		const float dt = 1.0f / 60.0f;
+		memset(&in, 0, sizeof in);
+		in.down = BTN_A;
+		game_update(&game, &in, dt);
+		int shotN = 0, lastBeat = -1;
+		double cpuMs = 0; int frames = 0;
+		for (int fr = 0; fr < 60 * 400 && game.story.active; fr++) {
+			memset(&in, 0, sizeof in);
+			if (fast && game.story.lineDone && game.story.lineT > 0.8f && (fr % 2)) in.down = BTN_A;
+			if (getenv("SKIP") && fr == 300) in.down = BTN_START;
+			struct timespec t0, t1;
+			clock_gettime(CLOCK_MONOTONIC, &t0);
+			game_update(&game, &in, dt);
+			game_render(&game, &top, &bot, &topov);
+			clock_gettime(CLOCK_MONOTONIC, &t1);
+			cpuMs += (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6; frames++;
+			if (game.story.beat != lastBeat) { printf("beat %d at %.1fs (tris %d)\n", game.story.beat, fr * dt, top.ntri); lastBeat = game.story.beat; }
+			if (fr % step == 0) { char nm[16]; snprintf(nm, sizeof nm, "s%04d", shotN++); shot(out, nm); }
+		}
+		printf("story over: chapter %d, cpu %.2f ms/frame\n", game.story.chapter, cpuMs / frames);
+		// walk to Auntie Coralie and talk to her
+		Mermaid* h = &game.twins[game.sel];
+		for (int fr = 0; fr < 60 * 40; fr++) {
+			memset(&in, 0, sizeof in);
+			Mermaid* c = &game.story.folk[getenv("WHO") ? atoi(getenv("WHO")) : 0];
+			if (game.story.talkWho < 0) {
+				V3 d = v3sub(c->pos, h->pos);
+				float fx = sinf(game.ocYaw), fz = cosf(game.ocYaw), hl = sqrtf(d.x * d.x + d.z * d.z) + 1e-4f;
+				if (hl > 1.6f) { in.stickY = -(d.x * fx + d.z * fz) / hl; in.stickX = (d.x * -fz + d.z * fx) / hl; }
+				else if (fr % 20 == 0) in.down = BTN_A;
+			} else if (game.story.lineDone && game.story.lineT > 1.0f && fr % 2) in.down = BTN_A;
+			game_update(&game, &in, dt);
+			if (fr % 40 == 0) { game_render(&game, &top, &bot, &topov); char nm[16]; snprintf(nm, sizeof nm, "t%04d", fr / 40); shot(out, nm); }
+			if ((game.story.chapter == CH_QUEST || getenv("WHO")) && game.story.talkWho < 0 && game.story.talked) break;
+		}
+		printf("after talk: chapter %d talked %d\n", game.story.chapter, game.story.talked);
+		return 0;
 	}
 	if (argc > 2 && strcmp(argv[2], "controls") == 0) {
 		// The new controls: swim away, rise on A, dive on B, turn to face the
@@ -263,8 +365,8 @@ int main(int argc, char** argv)
 			else if (t < 12.0f) in.cX = 1;                      // and back with the C-Stick
 			else if (t < 13.0f) in.cY = -1;                     // look up at her from below
 			game_update(&game, &in, dt);
-			if (fr % 6 == 0 && !getenv("CDBG")) { char nm[16]; snprintf(nm, sizeof nm, "k%03d", shotN++); game_render(&game, &top, &bot); shot(out, nm); }
-			if (fr == 60 * 7) { game_render(&game, &top, &bot); shot(out, "facing"); }
+			if (fr % 6 == 0 && !getenv("CDBG")) { char nm[16]; snprintf(nm, sizeof nm, "k%03d", shotN++); game_render(&game, &top, &bot, &topov); shot(out, nm); }
+			if (fr == 60 * 7) { game_render(&game, &top, &bot, &topov); shot(out, "facing"); }
 			if (getenv("CDBG") && fr % 30 == 0) printf("t%.1f pos %.2f %.2f %.2f yaw %.2f oc %.2f eye %.2f %.2f %.2f tgt %.2f %.2f %.2f\n", t, m->pos.x, m->pos.y, m->pos.z, m->yaw, game.ocYaw, game.camEye.x, game.camEye.y, game.camEye.z, game.camTarget.x, game.camTarget.y, game.camTarget.z);
 		}
 		printf("controls: pos %.1f %.1f %.1f yaw %.2f pitch %.2f\n", m->pos.x, m->pos.y, m->pos.z, m->yaw, m->pitch);
@@ -290,8 +392,8 @@ int main(int argc, char** argv)
 			V3 side = v3(cosf(m->yaw), 0, -sinf(m->yaw));
 			game.camEye = v3add(v3madd(m->pos, side, -3.6f), v3(0, 0.3f, 0));
 			game.camTarget = v3madd(m->pos, v3(sinf(m->yaw), 0, cosf(m->yaw)), -0.3f);
-			if (t >= 3.0f && fr % 3 == 0 && t < 5.0f) { char nm[16]; snprintf(nm, sizeof nm, "w%02d", (fr - 180) / 3); game_render(&game, &top, &bot); shot(out, nm); }
-			if (fr == 60 * 5 + 40) { game_render(&game, &top, &bot); shot(out, "turn"); }
+			if (t >= 3.0f && fr % 3 == 0 && t < 5.0f) { char nm[16]; snprintf(nm, sizeof nm, "w%02d", (fr - 180) / 3); game_render(&game, &top, &bot, &topov); shot(out, nm); }
+			if (fr == 60 * 5 + 40) { game_render(&game, &top, &bot, &topov); shot(out, "turn"); }
 		}
 		printf("speed %.2f\n", v3len(m->vel));
 		return 0;
@@ -318,7 +420,7 @@ int main(int argc, char** argv)
 			struct timespec t0, t1;
 			clock_gettime(CLOCK_MONOTONIC, &t0);
 			game_update(&game, &in, dt);
-			game_render(&game, &top, &bot);
+			game_render(&game, &top, &bot, &topov);
 			clock_gettime(CLOCK_MONOTONIC, &t1);
 			cpuMs += (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
 			frames++;
@@ -359,7 +461,7 @@ int main(int argc, char** argv)
 				struct timespec t0, t1;
 				clock_gettime(CLOCK_MONOTONIC, &t0);
 				game_update(&game, &in, dt);
-				game_render(&game, &top, &bot);
+				game_render(&game, &top, &bot, &topov);
 				clock_gettime(CLOCK_MONOTONIC, &t1);
 				cpuMs += (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
 				frames++;
@@ -375,7 +477,7 @@ int main(int argc, char** argv)
 			mermaid_teleport(m, v3(p.x, p.y + 0.9f, p.z - 3.0f), 0);
 			game.camInit = false;
 			for (int f = 0; f < 50; f++) { memset(&in, 0, sizeof in); game_update(&game, &in, dt); }
-			game_render(&game, &top, &bot);
+			game_render(&game, &top, &bot, &topov);
 			shot(out, "o5_pearl_near");
 			for (int f = 0; f < 200 && o->pearls == 0; f++) {
 				memset(&in, 0, sizeof in);
@@ -386,7 +488,7 @@ int main(int argc, char** argv)
 				in.stickX = (to.x * -fz + to.z * fx) / hl;
 				game_update(&game, &in, dt);
 			}
-			game_render(&game, &top, &bot);
+			game_render(&game, &top, &bot, &topov);
 			shot(out, "o6_pearl_got");
 			break;
 		}
@@ -412,7 +514,7 @@ int main(int argc, char** argv)
 			struct timespec t0, t1;
 			clock_gettime(CLOCK_MONOTONIC, &t0);
 			game_update(&game, &in, dt);
-			game_render(&game, &top, &bot);
+			game_render(&game, &top, &bot, &topov);
 			clock_gettime(CLOCK_MONOTONIC, &t1);
 			cpuMs += (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
 			frames++;
@@ -440,7 +542,7 @@ int main(int argc, char** argv)
 			else { l->head = (uint8_t)(k - BACK_STYLES - FRONT_STYLES); l->ears = (uint8_t)((k % 3)); l->back = BACK_PONY; l->front = FRONT_CURTAIN; }
 			game.tab = getenv("GTAB") ? atoi(getenv("GTAB")) : (k < BACK_STYLES ? TAB_LOCKS : k < BACK_STYLES + FRONT_STYLES ? TAB_HAIR : TAB_FACE);
 			for (int f = 0; f < 120; f++) game_update(&game, &in, 1.0f / 60.0f);
-			game_render(&game, &top, &bot);
+			game_render(&game, &top, &bot, &topov);
 			fb_new(400, 240, top.clear);
 			render3d(&top, 0);
 			snprintf(p, sizeof p, "%s/g%02d.ppm", out, k);
@@ -497,12 +599,12 @@ int main(int argc, char** argv)
 		struct timespec t0, t1;
 		clock_gettime(CLOCK_MONOTONIC, &t0);
 		game_update(&game, &in, dt);
-		game_render(&game, &top, &bot);
+		game_render(&game, &top, &bot, &topov);
 		clock_gettime(CLOCK_MONOTONIC, &t1);
 		cpuMs += (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
 		cpuFrames++;
 		if (t >= shots[si].at) {
-			game_render(&game, &top, &bot);
+			game_render(&game, &top, &bot, &topov);
 			shot(out, shots[si].name);
 			si++;
 		}
