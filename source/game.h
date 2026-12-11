@@ -60,6 +60,8 @@ typedef struct Game {
 	bool camInit;
 	float ocYaw, ocPitch;   // out in the ocean: the way the camera looks, and how high it sits
 	float camFov;           // degrees
+	uint32_t frame;         // frames since start
+	float cpuMs, gpuMs; int tris, culled; // shown with the frame rate (SELECT)
 	Story story;
 
 	// world

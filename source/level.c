@@ -1,5 +1,6 @@
 // level.c - see level.h. File layout is written by tools/envbake.c.
 #include "level.h"
+#include <stdlib.h>
 #include <string.h>
 
 bool level_load(Level* L, const void* blob, size_t size)
@@ -19,6 +20,47 @@ bool level_load(Level* L, const void* blob, size_t size)
 	L->v = (const LevelVtx*)(b + 44);
 	L->tex565 = (const uint16_t*)(b + 44 + (size_t)L->nvert * sizeof(LevelVtx));
 	L->height = (const float*)((const uint8_t*)L->tex565 + (size_t)L->texSize * L->texSize * 2);
+	if (L->ntri > 65535) return false;
+	// sort the triangles into a grid of chunks, each with a bounding sphere
+	L->order = malloc(sizeof(uint16_t) * L->ntri);
+	int* cell = malloc(sizeof(int) * L->ntri);
+	if (!L->order || !cell) { free(L->order); free(cell); L->order = NULL; return false; }
+	enum { N = LEVEL_CHUNKS };
+	int count[N * N + 1];
+	memset(count, 0, sizeof count);
+	for (int i = 0; i < L->ntri; i++) {
+		const LevelVtx* v = &L->v[i * 3];
+		float cx = (v[0].x + v[1].x + v[2].x) / 3, cz = (v[0].z + v[1].z + v[2].z) / 3;
+		int gx = (int)((cx - L->lo[0]) / (L->hi[0] - L->lo[0] + 1e-6f) * N), gz = (int)((cz - L->lo[2]) / (L->hi[2] - L->lo[2] + 1e-6f) * N);
+		gx = gx < 0 ? 0 : gx >= N ? N - 1 : gx;
+		gz = gz < 0 ? 0 : gz >= N ? N - 1 : gz;
+		cell[i] = gz * N + gx;
+		count[cell[i]]++;
+	}
+	int pos = 0;
+	for (int c = 0; c < N * N; c++) {
+		L->chunks[c].first = pos;
+		L->chunks[c].count = 0;
+		pos += count[c];
+	}
+	for (int i = 0; i < L->ntri; i++) {
+		LevelChunk* ch = &L->chunks[cell[i]];
+		L->order[ch->first + ch->count++] = (uint16_t)i;
+	}
+	for (int c = 0; c < N * N; c++) {
+		LevelChunk* ch = &L->chunks[c];
+		V3 lo = v3(1e9f, 1e9f, 1e9f), hi = v3(-1e9f, -1e9f, -1e9f);
+		for (int k = 0; k < ch->count; k++)
+			for (int q = 0; q < 3; q++) {
+				const LevelVtx* v = &L->v[L->order[ch->first + k] * 3 + q];
+				lo = v3(fminf(lo.x, v->x), fminf(lo.y, v->y), fminf(lo.z, v->z));
+				hi = v3(fmaxf(hi.x, v->x), fmaxf(hi.y, v->y), fmaxf(hi.z, v->z));
+			}
+		ch->c = v3mul(v3add(lo, hi), 0.5f);
+		ch->r = ch->count ? v3len(v3sub(hi, lo)) * 0.5f : 0;
+	}
+	L->nchunks = N * N;
+	free(cell);
 	L->ok = true;
 	return true;
 }

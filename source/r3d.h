@@ -60,7 +60,12 @@ typedef struct {
 	LevelDraw levels[R3_MAX_LEVELS];
 	int nlevel;
 	float farZ;          // far clip distance (metres)
+	V3 plN[5]; float plD[5]; // view frustum: near, left, right, bottom, top (inside: dot(n,p)+d >= 0)
+	int culled;          // triangles dropped this frame (off screen)
 } Frame3D;
+
+// Is a sphere at least partly inside the view? Skip whole objects with it.
+bool r3_visible(const Frame3D* f, V3 c, float r);
 
 void r3_level(Frame3D* f, const Level* L, float r, float g, float b);
 

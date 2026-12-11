@@ -54,6 +54,7 @@ float ocean_ground(float x, float z);   // whatever she stands on: seabed, islan
 float ocean_seabed(float x, float z);   // the sea floor and sculpted islands only
 // The castle island model (data/castle_level.bin), handed over before game_init().
 void ocean_set_castle(const void* blob, size_t size);
+void ocean_set_castle_far(const void* blob, size_t size); // a lighter copy for seeing it from afar
 extern Level g_castle;
 extern float g_storm, g_flash;
 int ocean_region(float x, float z);

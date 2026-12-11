@@ -23,6 +23,22 @@ void r3_begin(Frame3D* f, const Camera* cam)
 	f->cam.fwd = v3norm(v3sub(cam->target, cam->eye));
 	f->cam.right = v3norm(v3cross(f->cam.fwd, v3(0, 1, 0)));
 	f->cam.up = v3cross(f->cam.right, f->cam.fwd);
+	// frustum planes, a little generous so nothing pops at the screen edges
+	const Camera* c = &f->cam;
+	float ty = tanf(c->fovy * 0.5f) * 1.08f, tx = ty * (400.0f / 240.0f);
+	V3 n[5] = { c->fwd,
+	            v3norm(v3add(c->fwd, v3mul(c->right, 1.0f / tx))), v3norm(v3sub(c->fwd, v3mul(c->right, 1.0f / tx))),
+	            v3norm(v3add(c->fwd, v3mul(c->up, 1.0f / ty))), v3norm(v3sub(c->fwd, v3mul(c->up, 1.0f / ty))) };
+	for (int i = 0; i < 5; i++) { f->plN[i] = n[i]; f->plD[i] = -v3dot(n[i], c->eye); }
+	f->plD[0] -= 0.04f;
+	f->culled = 0;
+}
+
+bool r3_visible(const Frame3D* f, V3 c, float r)
+{
+	for (int i = 0; i < 5; i++)
+		if (v3dot(f->plN[i], c) + f->plD[i] < -r) return false;
+	return v3dist(c, f->cam.eye) < f->farZ + r;
 }
 
 void r3_level(Frame3D* f, const Level* L, float r, float g, float b)
@@ -51,6 +67,14 @@ int r3_mat_masked(Frame3D* f, int tex, int mode, int pass, Col base) { return fi
 void r3_tri(Frame3D* f, int mat, Vtx a, Vtx b, Vtx c)
 {
 	if (f->ntri >= R3_MAX_TRIS) return;
+	// drop triangles wholly behind the camera or off the left or right edge:
+	// the GPU would transform all their vertices only to clip them away
+	for (int i = 0; i < 3; i++) {
+		V3 n = f->plN[i];
+		float d = f->plD[i];
+		if (n.x * a.x + n.y * a.y + n.z * a.z + d < 0 && n.x * b.x + n.y * b.y + n.z * b.z + d < 0 &&
+		    n.x * c.x + n.y * c.y + n.z * c.z + d < 0) { f->culled++; return; }
+	}
 	Tri3* t = &f->tris[f->ntri++];
 	t->v[0] = a; t->v[1] = b; t->v[2] = c;
 	t->mat = (uint8_t)mat;
@@ -163,7 +187,9 @@ static LightGeo light_geo(const Frame3D* f, V3 p, V3 n, bool twoSided)
 static inline float soft_light(float x, float knee)
 {
 	const float room = 0.3f;
-	return knee <= 0 || x < knee ? x : knee + room * (1.0f - expf(-(x - knee) / room));
+	if (knee <= 0 || x < knee) return x;
+	float t = (x - knee) / room;
+	return knee + room * t / (1.0f + t); // same gentle shoulder as 1 - e^-t, without the exp
 }
 
 static Light light_eval(const Frame3D* f, const LightGeo* g, int finish)

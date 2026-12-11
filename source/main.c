@@ -4,6 +4,7 @@
 #include <citro3d.h>
 #include <citro2d.h>
 #include <string.h>
+#include <math.h>
 #include <sys/stat.h>
 #include "vshader_shbin.h"
 #include "lshader_shbin.h"
@@ -14,6 +15,7 @@
 #include "merlady_model_bin.h"
 #include "merman_model_bin.h"
 #include "castle_level_bin.h"
+#include "castle_far_bin.h"
 #include "ocean.h"
 #include "game.h"
 #include "tex.h"
@@ -111,7 +113,7 @@ static LevelGpu* level_gpu(const Level* L)
 	g->vbo = linearAlloc(sizeof(LvlVtx) * L->nvert);
 	if (!g->vbo) return NULL;
 	for (int i = 0; i < L->nvert; i++) {
-		const LevelVtx* v = &L->v[i];
+		const LevelVtx* v = &L->v[L->order[i / 3] * 3 + i % 3]; // grouped by chunk
 		LvlVtx* o = &g->vbo[i];
 		o->pos[0] = v->x; o->pos[1] = v->y; o->pos[2] = v->z;
 		o->tc[0] = v->u; o->tc[1] = 1.0f - v->v;
@@ -259,7 +261,17 @@ static void draw_3d(C3D_RenderTarget* target, float iod)
 		Material m = { TEX_WHITE, MODE_MODULATE, PASS_OPAQUE, 0, 0 };
 		set_material(&m);
 		C3D_TexBind(0, &g->tex);
-		C3D_DrawArrays(GPU_TRIANGLES, 0, L->nvert);
+		// only the chunks on screen; neighbours in the buffer go in one call
+		int runFirst = -1, runCount = 0;
+		for (int c = 0; c < L->nchunks; c++) {
+			const LevelChunk* ch = &L->chunks[c];
+			bool vis = ch->count && r3_visible(&frame, level_world(L, ch->c), ch->r * L->scale);
+			if (vis && runFirst >= 0 && runFirst + runCount == ch->first * 3) { runCount += ch->count * 3; continue; }
+			if (runCount) C3D_DrawArrays(GPU_TRIANGLES, runFirst, runCount);
+			runFirst = vis ? ch->first * 3 : -1;
+			runCount = vis ? ch->count * 3 : 0;
+		}
+		if (runCount) C3D_DrawArrays(GPU_TRIANGLES, runFirst, runCount);
 		setup_3d();
 	}
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uLoc_projView, &pv);
@@ -405,6 +417,7 @@ int main(int argc, char** argv)
 	custom_set_blob(merlady_model_bin, merlady_model_bin_size);
 	custom_set_blob(merman_model_bin, merman_model_bin_size);
 	ocean_set_castle(castle_level_bin, castle_level_bin_size);
+	ocean_set_castle_far(castle_far_bin, castle_far_bin_size);
 	game_init(&game, SAVE_DIR, (uint32_t)osGetTime());
 
 	while (aptMainLoop()) {
@@ -412,7 +425,23 @@ int main(int argc, char** argv)
 		Input in = read_input();
 		if ((in.down & BTN_START) && !game_wants_start(&game)) break; // START skips cutscenes
 
-		game_update(&game, &in, 1.0f / 60.0f);
+		u64 tick0 = svcGetSystemTick();
+		// Keep the game running at real speed even when a frame takes longer
+		// than 1/60 s: catch up with extra fixed steps (button presses count once).
+		static u64 lastTick;
+		static float behind;
+		float elapsed = lastTick ? (float)(tick0 - lastTick) / (float)SYSCLOCK_ARM11 : 1.0f / 60.0f;
+		lastTick = tick0;
+		behind = fminf(behind + elapsed, 4.0f / 60.0f);
+		int steps = (int)(behind * 60.0f + 0.25f);
+		if (steps < 1) steps = 1;
+		if (steps > 4) steps = 4;
+		behind = fmaxf(0.0f, behind - steps / 60.0f);
+		for (int s = 0; s < steps; s++) {
+			Input step = in;
+			if (s) { step.down = 0; step.touchDown = false; }
+			game_update(&game, &step, 1.0f / 60.0f);
+		}
 		{ // frame rate for the SELECT overlay
 			static u64 last;
 			u64 now = osGetTime();
@@ -425,6 +454,10 @@ int main(int argc, char** argv)
 			rename_twin(twin);
 		}
 		game_render(&game, &frame, &botList, &topList); // CPU work while the GPU finishes last frame
+		game.cpuMs += ((float)(svcGetSystemTick() - tick0) / (SYSCLOCK_ARM11 / 1000.0f) - game.cpuMs) * 0.1f;
+		game.gpuMs += (C3D_GetDrawingTime() - game.gpuMs) * 0.1f;
+		game.tris = frame.ntri;
+		game.culled = frame.culled;
 
 		float iod = osGet3DSliderState() * MAX_IOD;
 		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);

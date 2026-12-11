@@ -172,6 +172,7 @@ static void make_cast(Game* g)
 	S->folkLook = g->looks[0];
 	S->folkLook.model = 1;
 	S->folkLook.hairSoft = 40;
+	S->folkLook.finish[FT_SKIN] = FINISH_MATTE; // cheaper to light, and they read fine without shine
 	static const float HUE[4] = { 0.0f, 0.62f, 0.33f, 0.82f }, SAT[4] = { 1.0f, 1.1f, 0.9f, 1.15f };
 	static const float SC[FOLK_COUNT] = { 0.98f, 0.9f, 1.04f, 0.86f, 1.0f };
 	for (int k = 0; k < FOLK_COUNT; k++) {
@@ -831,8 +832,11 @@ void story_update_cast(Game* g, float dt)
 			pose(m, S->folkPoseT[k] > 0 ? p : POSE_HIPS, dt);
 		} else if (!(S->active && S->beat >= 30)) pose(m, POSE_NONE, dt);
 		m->pos.y = ocean_ground(m->pos.x, m->pos.z) + hip_height(m);
-		if (!S->active && v3dist(g->camEye, m->pos) > 70) continue; // far away: they keep still
-		mermaid_update(m, 0, 0, 0, true, m->pos, dt, g->time, 0);
+		// far away they keep still; a little way off they move at half rate
+		float cd = v3dist(g->camEye, m->pos);
+		if (!S->active && cd > 40) continue;
+		if (cd > 14 && ((g->frame + k) & 1)) continue;
+		mermaid_update(m, 0, 0, 0, true, m->pos, cd > 14 ? dt * 2 : dt, g->time, 0);
 	}
 	// sparks and timers
 	for (int i = 0; i < MAX_SPARKS; i++) {

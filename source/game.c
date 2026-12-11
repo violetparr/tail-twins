@@ -921,6 +921,8 @@ static void update_camera(Game* g, const Input* in, float dt);
 void game_update(Game* g, const Input* in, float dt)
 {
 	g->time += dt;
+	g->frame++;
+	if (in->down & BTN_SELECT) g->showFps = !g->showFps;
 	bool storyHas = g->swimMode && (g->story.active || g->story.talkWho >= 0);
 	if (!storyHas && g->swimMode && g->twins[g->sel].onLand) storyHas = story_update(g, in, dt); // A beside one of the folk starts a chat
 	else if (!storyHas) g->story.nearFolk = -1;
@@ -935,7 +937,6 @@ void game_update(Game* g, const Input* in, float dt)
 	// out in the sea, L and R turn the camera; in the studio they pick a twin
 	if (!g->swimMode && (in->down & BTN_L)) select_twin(g, 0);
 	if (!g->swimMode && (in->down & BTN_R)) select_twin(g, 1);
-	if (in->down & BTN_SELECT) g->showFps = !g->showFps;
 	if (!g->swimMode && (in->down & BTN_A)) set_swim(g, true);
 	else if (g->swimMode && (in->down & BTN_X)) {
 		set_swim(g, false);
@@ -1100,6 +1101,13 @@ void game_render(Game* g, Frame3D* top, DrawList* bot, DrawList* over)
 	if (over) {
 		if (g->swimMode) story_overlay(g, over);
 		else dl_clear(over);
+		if (g->showFps) {
+			// SELECT: where the time goes (CPU = game code, GPU = drawing)
+			char s[48];
+			dl_roundrect(over, 4, 4, 236, 18, 6, col_alpha(HEXC(0x000000), 0.55f));
+			snprintf(s, sizeof s, "%.0f fps  CPU %.1f  GPU %.1f ms  %d tris", g->fps, g->cpuMs, g->gpuMs, g->tris);
+			dl_text(over, 10, 13, 0.36f, HEXC(0xFFF4B0), TXT_VCENTER, s);
+		}
 	}
 	if (g->swimMode && (g->story.active || g->story.talkWho >= 0)) story_bottom(g, bot);
 	else ui_run(g, bot, NULL);

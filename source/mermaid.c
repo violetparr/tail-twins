@@ -1347,6 +1347,8 @@ void mermaid_draw(const Mermaid* m, Frame3D* f)
 {
 	float knee = f->light.knee;
 	if (m->hidden) return;
+	// off screen: don't pose, skin or light her at all
+	if (!r3_visible(f, m->pos, 2.3f * (m->scale > 0 ? m->scale : 1))) return;
 	f->light.knee = 0.8f; // soft highlights keep skin from burning out
 	if (custom_uses(m)) {
 		custom_draw(m, f);

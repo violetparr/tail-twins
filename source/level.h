@@ -10,6 +10,9 @@
 
 typedef struct { float x, y, z, u, v; uint8_t c[4]; } LevelVtx;
 
+#define LEVEL_CHUNKS 8 // per side: the level is drawn in pieces, and pieces off screen are skipped
+typedef struct { int first, count; V3 c; float r; } LevelChunk; // triangles in order[], bounding sphere (model space)
+
 typedef struct {
 	bool ok;
 	int nvert, ntri, texSize, grid;
@@ -18,7 +21,9 @@ typedef struct {
 	const uint16_t* tex565;   // texSize^2, RGB565, top row first
 	const float* height;      // grid^2, model-space walkable top (or < -1e8)
 	V3 offset; float scale;   // where it stands in the world
-	void* gpu;                // frontend's uploaded copy
+	uint16_t* order;          // triangle indices grouped by chunk
+	LevelChunk chunks[LEVEL_CHUNKS * LEVEL_CHUNKS];
+	int nchunks;
 } Level;
 
 bool level_load(Level* L, const void* blob, size_t size);

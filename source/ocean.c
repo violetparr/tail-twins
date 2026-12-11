@@ -73,7 +73,7 @@ const Island ISLANDS[ISLAND_COUNT] = {
 };
 
 // The castle island: a big baked model rather than a sculpted hill.
-Level g_castle;
+Level g_castle, g_castleFar; // full detail up close, a light copy from afar
 float g_storm, g_flash; // the sea witch's storm (0..1) and lightning (0..1)
 
 void ocean_set_castle(const void* blob, size_t size)
@@ -81,6 +81,13 @@ void ocean_set_castle(const void* blob, size_t size)
 	if (!level_load(&g_castle, blob, size)) return;
 	g_castle.scale = CASTLE_SCALE;
 	g_castle.offset = v3(CASTLE_X, OCEAN_SURFACE - 3.4f, CASTLE_Z);
+}
+
+void ocean_set_castle_far(const void* blob, size_t size)
+{
+	if (!level_load(&g_castleFar, blob, size)) return;
+	g_castleFar.scale = CASTLE_SCALE;
+	g_castleFar.offset = v3(CASTLE_X, OCEAN_SURFACE - 3.4f, CASTLE_Z);
 }
 
 static float castle_height(float x, float z)
@@ -392,20 +399,34 @@ static void draw_terrain(Frame3D* f, V3 cam)
 			}
 	}
 	float rmax = TN / 2 * TCELL;
-	for (int j = 0; j <= TN; j++)
-		for (int i = 0; i <= TN; i++) {
-			int k = (j + 1) * (TN + 3) + (i + 1);
-			float x = x0 + i * TCELL, z = z0 + j * TCELL;
-			V3 p = v3(x, H[k], z);
-			Vtx v = r3_lit(f, p, N[j * (TN + 1) + i], x * 0.55f, z * 0.55f, A[j * (TN + 1) + i], 1, false, FINISH_MATTE);
-			float edge = smoothstepf(rmax - 6, rmax - 0.5f, fmaxf(fabsf(x - cam.x), fabsf(z - cam.z)));
-			if (edge > 0) v.c = fog_col(f, p, v.c, edge);
-			V[j * (TN + 1) + i] = v;
-		}
+	// light only the corners of cells that are on screen
+	static uint8_t lit[(TN + 1) * (TN + 1)];
+	memset(lit, 0, sizeof lit);
 	int grass = r3_mat(f, TEX_WHITE, MODE_MODULATE, PASS_OPAQUE, 0); // no sand ripples on the grass
 	for (int j = 0; j < TN; j++)
 		for (int i = 0; i < TN; i++) {
 			int a = j * (TN + 1) + i;
+			int idx[4] = { a, a + 1, a + TN + 2, a + TN + 1 };
+			float hs[4], lo = 1e9f, hi = -1e9f;
+			for (int q = 0; q < 4; q++) {
+				int ii = idx[q] % (TN + 1), jj = idx[q] / (TN + 1);
+				hs[q] = H[(jj + 1) * (TN + 3) + ii + 1];
+				lo = fminf(lo, hs[q]); hi = fmaxf(hi, hs[q]);
+			}
+			V3 c = v3(x0 + (i + 0.5f) * TCELL, (lo + hi) * 0.5f, z0 + (j + 0.5f) * TCELL);
+			if (!r3_visible(f, c, TCELL * 0.71f + (hi - lo) * 0.5f)) continue;
+			for (int q = 0; q < 4; q++) {
+				int vi = idx[q];
+				if (lit[vi]) continue;
+				lit[vi] = 1;
+				int ii = vi % (TN + 1), jj = vi / (TN + 1);
+				float x = x0 + ii * TCELL, z = z0 + jj * TCELL;
+				V3 p = v3(x, hs[q], z);
+				Vtx v = r3_lit(f, p, N[vi], x * 0.55f, z * 0.55f, A[vi], 1, false, FINISH_MATTE);
+				float edge = smoothstepf(rmax - 6, rmax - 0.5f, fmaxf(fabsf(x - cam.x), fabsf(z - cam.z)));
+				if (edge > 0) v.c = fog_col(f, p, v.c, edge);
+				V[vi] = v;
+			}
 			bool g = H[(j + 1) * (TN + 3) + i + 1] > OCEAN_SURFACE + 0.7f && H[(j + 2) * (TN + 3) + i + 2] > OCEAN_SURFACE + 0.7f;
 			r3_quad(f, g ? grass : mat, V[a], V[a + 1], V[a + TN + 2], V[a + TN + 1]);
 		}
@@ -866,7 +887,11 @@ void ocean_draw(const Ocean* o, Frame3D* f, float time, V3 player)
 		// storm clouds dim it; lightning lights it up
 		float k = 1 - 0.55f * g_storm + 0.9f * g_flash;
 		float under = cam.y < OCEAN_SURFACE ? 0.75f : 1.0f;
-		r3_level(f, &g_castle, k * under * (1 - 0.1f * g_storm), k * under * (1 - 0.12f * g_storm), k * under * (1 + 0.05f * g_storm));
+		// how far is the camera from the island's footprint?
+		float dx = fmaxf(0, fabsf(cam.x - CASTLE_X) - CASTLE_SCALE * 0.5f), dz = fmaxf(0, fabsf(cam.z - CASTLE_Z) - CASTLE_SCALE * 0.5f);
+		const Level* L = g_castleFar.ok && sqrtf(dx * dx + dz * dz) > 22.0f ? &g_castleFar : &g_castle;
+		if (r3_visible(f, v3(CASTLE_X, OCEAN_SURFACE + 6, CASTLE_Z), CASTLE_SCALE * 0.75f))
+			r3_level(f, L, k * under * (1 - 0.1f * g_storm), k * under * (1 - 0.12f * g_storm), k * under * (1 + 0.05f * g_storm));
 	}
 	draw_fish(o, f, time, player);
 	if (!air) draw_shafts(f, cam, time);
