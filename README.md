@@ -23,6 +23,21 @@ A 3D homebrew game for the Nintendo 3DS about two mermaid princess sisters, Cora
 - **Water sliders:** Ripple, Flutter, Float, Hair flow, Fin flow, Sway, and a *Make a wave* button.
 - Saves from build 0.2 carry over: names, styles, colours, and your face and tail paintings. Fins start fresh because they are now drawn freely.
 
+**Build 1.0: Chapter 1, The Storm**
+- **A story begins.** On a new game, pressing A to head out plays the opening cutscene (START skips it):
+  - Two princesses, our heroine and her friend Marigold, spend a sunny day on the castle island. There are sweeping aerial shots, a stroll along the castle walk, a slow look at the castle and a walk on the beach.
+  - Morwenna the sea witch rises from the waves, drops gold cages on them, drinks Marigold's magic and throws our heroine's magic far out to sea (with a twinkle).
+  - She whips up a typhoon with rain and lightning. There are close-ups in the flashes, then a lightning blast sends our heroine flying. The witch remembers that Marigold can't breathe underwater, turns her into a mermaid and drags her into the deep.
+  - Our heroine lands on **Coralbloom Atoll**, where the island folk live.
+  - The cutscene uses letterboxing, typed-out dialogue (A skips ahead), fades and camera shake.
+- **The castle island** is now the imported fantasy castle model and is much bigger, about 72 m across. You can walk its paths, stairs and lawns, and it shows on the map as Rosewater Castle.
+- **Coralbloom Atoll** is the merfolk's island. Walk up to anyone and press A to talk:
+  - Four mer-ladies in tail-dresses, each in her own colours. They gesture with open arms as they speak.
+  - **Auntie Coralie** tells you about the Clam in the grotto.
+  - **Finnegan**, the blue merman, strikes bodybuilding poses. He tells you how many pearls you've found and gives you a tip each time you chat.
+- **No tail yet:** until the story gives her magic back, she can't wade out of her depth. Talking to Auntie Coralie unlocks free swimming for now, until Chapter 2 arrives.
+- **The sea witch** is a stand-in built from the sculpted mermaid body, with tentacles and glowing eyes. She'll be replaced if a model is uploaded.
+
 **Build 0.9: new controls**
 - The Circle Pad now moves her relative to the camera. Push up and she swims away from it; push down and she turns round to face you. A gentle push turns her on the spot.
 - **A** swims up and **B** dives, even when she's still.
@@ -94,13 +109,13 @@ The script needs numpy and Pillow.
 | C-Stick | Ocean: turn the camera and tilt it up and down |
 | L / R | Ocean: turn the camera · Studio: switch twin |
 | D-Pad up/down | Zoom |
-| A | Studio → out into the ocean · Ocean: swim up |
+| A | Studio → out into the ocean · Ocean: swim up · On land: talk · Story: next line |
 | B | Ocean: dive |
 | Y | Hold to dash (or run on land) |
 | X | Ocean: home to the studio · Studio: undo the last paint stroke |
 | SELECT | Show / hide the frame rate |
 | Tap the selected twin's name | Rename her |
-| START | Save and quit |
+| START | Skip a cutscene · otherwise save and quit |
 
 The touch screen has two groups:
 - **Paint:** Face, Top, Tail, Fins, Locks.
