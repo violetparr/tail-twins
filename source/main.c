@@ -6,8 +6,15 @@
 #include <string.h>
 #include <sys/stat.h>
 #include "vshader_shbin.h"
+#include "lshader_shbin.h"
 #include "custom_model_bin.h"
 #include "princess_model_bin.h"
+#include "princess2_model_bin.h"
+#include "mermaid2_model_bin.h"
+#include "merlady_model_bin.h"
+#include "merman_model_bin.h"
+#include "castle_level_bin.h"
+#include "ocean.h"
 #include "game.h"
 #include "tex.h"
 #include "custom.h"
@@ -25,12 +32,21 @@ typedef struct { float pos[3]; float tc[2]; float tc1[2]; u8 clr[4]; } GpuVtx; /
 static Game game;
 static Frame3D frame;
 static DrawList botList;
+static DrawList topList; // letterbox, subtitles and fades over the 3D
 static C2D_TextBuf textBuf;
 
 static DVLB_s* vshader;
 static shaderProgram_s program;
 static int uLoc_projView;
 static GpuVtx* vbo;
+
+// levels: their own small shader, vertex buffer and RGB565 texture
+static DVLB_s* lshader;
+static shaderProgram_s lprogram;
+static int uL_projView, uL_place, uL_tint, uL_fogCol, uL_fogEye;
+typedef struct { float pos[3]; float tc[2]; u8 clr[4]; } LvlVtx; // 24 bytes
+typedef struct { const Level* L; LvlVtx* vbo; C3D_Tex tex; bool ready; } LevelGpu;
+static LevelGpu levelGpu[2];
 
 static C3D_Tex gpuTex[TEX_COUNT];
 static bool gpuReady[TEX_COUNT];
@@ -73,8 +89,52 @@ static void upload_texture(int id)
 
 static void sync_textures(void)
 {
-	for (int i = 0; i < TEX_COUNT; i++)
+	for (int i = 0; i < TEX_COUNT; i++) {
+		if (!g_tex[i].px || g_tex[i].w < 8) continue; // the level atlas has its own upload
 		if (!gpuReady[i] || gpuVer[i] != g_tex[i].version) upload_texture(i);
+	}
+}
+
+// A level's vertices and atlas go to the GPU once, the first time it is drawn.
+static LevelGpu* level_gpu(const Level* L)
+{
+	for (int i = 0; i < 2; i++)
+		if (levelGpu[i].L == L && levelGpu[i].ready) return &levelGpu[i];
+	LevelGpu* g = &levelGpu[0];
+	for (int i = 0; i < 2; i++)
+		if (!levelGpu[i].ready) { g = &levelGpu[i]; break; }
+	if (g->ready) {
+		linearFree(g->vbo);
+		C3D_TexDelete(&g->tex);
+		g->ready = false;
+	}
+	g->vbo = linearAlloc(sizeof(LvlVtx) * L->nvert);
+	if (!g->vbo) return NULL;
+	for (int i = 0; i < L->nvert; i++) {
+		const LevelVtx* v = &L->v[i];
+		LvlVtx* o = &g->vbo[i];
+		o->pos[0] = v->x; o->pos[1] = v->y; o->pos[2] = v->z;
+		o->tc[0] = v->u; o->tc[1] = 1.0f - v->v;
+		memcpy(o->clr, v->c, 4);
+	}
+	GSPGPU_FlushDataCache(g->vbo, sizeof(LvlVtx) * L->nvert);
+	int n = L->texSize;
+	if (!C3D_TexInit(&g->tex, n, n, GPU_RGB565)) { linearFree(g->vbo); return NULL; }
+	C3D_TexSetFilter(&g->tex, GPU_LINEAR, GPU_LINEAR);
+	C3D_TexSetWrap(&g->tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+	u16* sw = linearAlloc((size_t)n * n * 2);
+	if (!sw) { linearFree(g->vbo); C3D_TexDelete(&g->tex); return NULL; }
+	int tilesX = n / 8;
+	for (int y = 0; y < n; y++)
+		for (int x = 0; x < n; x++) {
+			u32 off = ((u32)(y >> 3) * tilesX + (x >> 3)) * 64 + morton(x & 7, y & 7);
+			sw[off] = L->tex565[y * n + x];
+		}
+	C3D_TexUpload(&g->tex, sw);
+	linearFree(sw);
+	g->L = L;
+	g->ready = true;
+	return g;
 }
 
 // ------------------------------------------------------------------ 3D
@@ -172,10 +232,36 @@ static void draw_3d(C3D_RenderTarget* target, float iod)
 	C3D_FrameDrawOn(target);
 	setup_3d();
 	C3D_Mtx proj, view, pv;
-	Mtx_PerspStereoTilt(&proj, frame.cam.fovy, C3D_AspectRatioTop, 0.03f, 40.0f, iod, frame.cam.focus, false);
+	Mtx_PerspStereoTilt(&proj, frame.cam.fovy, C3D_AspectRatioTop, 0.05f, frame.farZ, iod, frame.cam.focus, false);
 	Mtx_LookAt(&view, FVec3_New(frame.cam.eye.x, frame.cam.eye.y, frame.cam.eye.z),
 	           FVec3_New(frame.cam.target.x, frame.cam.target.y, frame.cam.target.z), FVec3_New(0, 1, 0), false);
 	Mtx_Multiply(&pv, &proj, &view);
+	for (int li = 0; li < frame.nlevel; li++) {
+		const LevelDraw* d = &frame.levels[li];
+		LevelGpu* g = level_gpu(d->L);
+		if (!g) continue;
+		C3D_BindProgram(&lprogram);
+		C3D_AttrInfo* ai = C3D_GetAttrInfo();
+		AttrInfo_Init(ai);
+		AttrInfo_AddLoader(ai, 0, GPU_FLOAT, 3);
+		AttrInfo_AddLoader(ai, 1, GPU_FLOAT, 2);
+		AttrInfo_AddLoader(ai, 2, GPU_UNSIGNED_BYTE, 4);
+		C3D_BufInfo* bi = C3D_GetBufInfo();
+		BufInfo_Init(bi);
+		BufInfo_Add(bi, g->vbo, sizeof(LvlVtx), 3, 0x210);
+		C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uL_projView, &pv);
+		const Level* L = d->L;
+		const Lighting* lt = &frame.light;
+		C3D_FVUnifSet(GPU_VERTEX_SHADER, uL_place, L->offset.x, L->offset.y, L->offset.z, L->scale);
+		C3D_FVUnifSet(GPU_VERTEX_SHADER, uL_tint, d->tint[0], d->tint[1], d->tint[2], 1);
+		C3D_FVUnifSet(GPU_VERTEX_SHADER, uL_fogCol, lt->fogR, lt->fogG, lt->fogB, 1);
+		C3D_FVUnifSet(GPU_VERTEX_SHADER, uL_fogEye, frame.cam.eye.x, frame.cam.eye.y, frame.cam.eye.z, -lt->fogDensity * 1.4427f);
+		Material m = { TEX_WHITE, MODE_MODULATE, PASS_OPAQUE, 0, 0 };
+		set_material(&m);
+		C3D_TexBind(0, &g->tex);
+		C3D_DrawArrays(GPU_TRIANGLES, 0, L->nvert);
+		setup_3d();
+	}
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uLoc_projView, &pv);
 	for (int i = 0; i < frame.nbatch; i++) {
 		const Batch* b = &frame.batches[i];
@@ -221,6 +307,17 @@ static void draw_2d(const DrawList* dl)
 }
 
 // ------------------------------------------------------------------ input
+
+// letterbox bars, subtitles and fades, drawn over each eye's picture
+static void draw_overlay(C3D_RenderTarget* t)
+{
+	if (!topList.ntri && !topList.ntext && !topList.nimg) return;
+	C2D_Prepare();
+	C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR); // always over the 3D picture
+	C2D_SceneBegin(t);
+	draw_2d(&topList);
+	C2D_Flush();
+}
 
 static void rename_twin(int twin)
 {
@@ -282,12 +379,20 @@ int main(int argc, char** argv)
 	C3D_RenderTargetSetOutput(topL, GFX_TOP, GFX_LEFT, DISPLAY_TRANSFER_FLAGS);
 	C3D_RenderTargetSetOutput(topR, GFX_TOP, GFX_RIGHT, DISPLAY_TRANSFER_FLAGS);
 	C3D_RenderTarget* bottom = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
-	textBuf = C2D_TextBufNew(4096);
+	textBuf = C2D_TextBufNew(8192);
 
 	vshader = DVLB_ParseFile((u32*)vshader_shbin, vshader_shbin_size);
 	shaderProgramInit(&program);
 	shaderProgramSetVsh(&program, &vshader->DVLE[0]);
 	uLoc_projView = shaderInstanceGetUniformLocation(program.vertexShader, "projView");
+	lshader = DVLB_ParseFile((u32*)lshader_shbin, lshader_shbin_size);
+	shaderProgramInit(&lprogram);
+	shaderProgramSetVsh(&lprogram, &lshader->DVLE[0]);
+	uL_projView = shaderInstanceGetUniformLocation(lprogram.vertexShader, "projView");
+	uL_place = shaderInstanceGetUniformLocation(lprogram.vertexShader, "place");
+	uL_tint = shaderInstanceGetUniformLocation(lprogram.vertexShader, "tint");
+	uL_fogCol = shaderInstanceGetUniformLocation(lprogram.vertexShader, "fogCol");
+	uL_fogEye = shaderInstanceGetUniformLocation(lprogram.vertexShader, "fogEye");
 	vbo = linearAlloc(sizeof(GpuVtx) * 3 * R3_MAX_TRIS);
 	swizzleBuf = linearAlloc(512 * 512 * 4);
 
@@ -295,12 +400,17 @@ int main(int argc, char** argv)
 	mkdir(SAVE_DIR, 0777);
 	custom_set_blob(custom_model_bin, custom_model_bin_size);
 	custom_set_blob(princess_model_bin, princess_model_bin_size);
+	custom_set_blob(princess2_model_bin, princess2_model_bin_size);
+	custom_set_blob(mermaid2_model_bin, mermaid2_model_bin_size);
+	custom_set_blob(merlady_model_bin, merlady_model_bin_size);
+	custom_set_blob(merman_model_bin, merman_model_bin_size);
+	ocean_set_castle(castle_level_bin, castle_level_bin_size);
 	game_init(&game, SAVE_DIR, (uint32_t)osGetTime());
 
 	while (aptMainLoop()) {
 		hidScanInput();
 		Input in = read_input();
-		if (in.down & BTN_START) break;
+		if ((in.down & BTN_START) && !game_wants_start(&game)) break; // START skips cutscenes
 
 		game_update(&game, &in, 1.0f / 60.0f);
 		{ // frame rate for the SELECT overlay
@@ -314,17 +424,21 @@ int main(int argc, char** argv)
 			game.renameRequest = -1;
 			rename_twin(twin);
 		}
-		game_render(&game, &frame, &botList); // CPU work while the GPU finishes last frame
+		game_render(&game, &frame, &botList, &topList); // CPU work while the GPU finishes last frame
 
 		float iod = osGet3DSliderState() * MAX_IOD;
 		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 		sync_textures();
 		fill_vbo();
+		C2D_TextBufClear(textBuf);
 		draw_3d(topL, -iod);
-		if (iod > 0.0f) draw_3d(topR, iod);
+		draw_overlay(topL);
+		if (iod > 0.0f) {
+			draw_3d(topR, iod);
+			draw_overlay(topR);
+		}
 
 		C2D_Prepare();
-		C2D_TextBufClear(textBuf);
 		C2D_TargetClear(bottom, C2D_Color32(6, 21, 40, 255));
 		C2D_SceneBegin(bottom);
 		draw_2d(&botList);
@@ -337,6 +451,10 @@ int main(int argc, char** argv)
 	linearFree(swizzleBuf);
 	shaderProgramFree(&program);
 	DVLB_Free(vshader);
+	shaderProgramFree(&lprogram);
+	DVLB_Free(lshader);
+	for (int i = 0; i < 2; i++)
+		if (levelGpu[i].ready) { linearFree(levelGpu[i].vbo); C3D_TexDelete(&levelGpu[i].tex); }
 	for (int i = 0; i < TEX_COUNT; i++)
 		if (gpuReady[i]) C3D_TexDelete(&gpuTex[i]);
 	C2D_Fini();

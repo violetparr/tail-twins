@@ -66,11 +66,28 @@ int ocean_region(float x, float z)
 // ------------------------------------------------------------------ islands
 
 const Island ISLANDS[ISLAND_COUNT] = {
-	{ 14, 16, 12, 2.6f, "Rosewater Isle" },
-	{ -14, 62, 14, 2.2f, "Kelpwhisper Key" },
-	{ 66, -18, 10, 1.6f, "Coralbloom Atoll" },
+	{ CASTLE_X, CASTLE_Z, 30, 0, "Rosewater Castle" }, // the castle island model (see ocean_set_castle)
+	{ -46, -54, 13, 2.2f, "Kelpwhisper Key" },
+	{ 64, -24, 15, 1.9f, "Coralbloom Atoll" },
 	{ -62, 34, 10, 4.2f, "Gull Rock" },
 };
+
+// The castle island: a big baked model rather than a sculpted hill.
+Level g_castle;
+float g_storm, g_flash; // the sea witch's storm (0..1) and lightning (0..1)
+
+void ocean_set_castle(const void* blob, size_t size)
+{
+	if (!level_load(&g_castle, blob, size)) return;
+	g_castle.scale = CASTLE_SCALE;
+	g_castle.offset = v3(CASTLE_X, OCEAN_SURFACE - 3.4f, CASTLE_Z);
+}
+
+static float castle_height(float x, float z)
+{
+	if (!g_castle.ok || !level_covers(&g_castle, x, z, 0)) return -1e9f;
+	return level_height(&g_castle, x, z);
+}
 
 // Height of the island at (x, z), or far below the sea when there is none:
 // a grassy hill, a sandy beach right at the waterline, then a slope down to
@@ -81,6 +98,7 @@ static float island_height(float x, float z, int* which)
 	if (which) *which = -1;
 	for (int i = 0; i < ISLAND_COUNT; i++) {
 		const Island* is = &ISLANDS[i];
+		if (i == 0 && g_castle.ok) continue;
 		float dx = x - is->x, dz = z - is->z;
 		float d2 = dx * dx + dz * dz;
 		if (d2 > is->r * is->r * 2.4f) continue;
@@ -97,6 +115,7 @@ static float island_height(float x, float z, int* which)
 
 int ocean_island_at(float x, float z)
 {
+	if (castle_height(x, z) > OCEAN_SURFACE - 0.6f) return 0;
 	int w;
 	float h = island_height(x, z, &w);
 	return h > OCEAN_SURFACE - 0.6f ? w : -1;
@@ -122,10 +141,15 @@ static float ground_mix(float x, float z, const Mix* m)
 	return h;
 }
 
-float ocean_ground(float x, float z)
+float ocean_seabed(float x, float z)
 {
 	Mix m = region_mix(x, z);
 	return ground_mix(x, z, &m);
+}
+
+float ocean_ground(float x, float z)
+{
+	return fmaxf(ocean_seabed(x, z), castle_height(x, z));
 }
 
 static Col ground_col(const Mix* m, float h, float slope)
@@ -216,8 +240,10 @@ void ocean_init(Ocean* o)
 				r += (mc & 255) * m.w[k]; gg += ((mc >> 8) & 255) * m.w[k]; b += ((mc >> 16) & 255) * m.w[k];
 			}
 			Col c = col_lerp(RGBA((int)r, (int)gg, (int)b, 255), HEXC(0x0A2A40), clampf((-1.0f - h) / 16.0f, 0, 0.7f));
+			h = fmaxf(h, castle_height(x, z));
 			if (h > OCEAN_SURFACE - 1.5f) c = HEXC(0xF4E6B8);
 			if (h > OCEAN_SURFACE + 0.5f) c = HEXC(0x5CB048);
+			if (h > OCEAN_SURFACE + 5.5f) c = HEXC(0xD8C8D8); // the castle
 			if (sqrtf(x * x + z * z) > OCEAN_RADIUS) c = HEXC(0x061830);
 			o->map[j * OCEAN_MAP + i] = c;
 		}
@@ -297,7 +323,18 @@ void ocean_lighting(Lighting* L, float time, float camY)
 		L->ambR = 0.6f; L->ambG = 0.64f; L->ambB = 0.72f;
 		L->sunR = 0.95f; L->sunG = 0.9f; L->sunB = 0.78f;
 		L->fogR = 0.74f; L->fogG = 0.87f; L->fogB = 0.96f;
-		L->fogDensity = 0.02f;
+		L->fogDensity = 0.011f;
+		if (g_storm > 0 || g_flash > 0) {
+			// the witch's storm: the sun goes out, a violet gloom closes in, and
+			// lightning floods everything white for a moment
+			float s = g_storm, fl = g_flash;
+			L->ambR += (0.30f - L->ambR) * s; L->ambG += (0.28f - L->ambG) * s; L->ambB += (0.42f - L->ambB) * s;
+			L->sunR *= 1 - 0.85f * s; L->sunG *= 1 - 0.85f * s; L->sunB *= 1 - 0.8f * s;
+			L->fogR += (0.20f - L->fogR) * s; L->fogG += (0.19f - L->fogG) * s; L->fogB += (0.30f - L->fogB) * s;
+			L->fogDensity += 0.02f * s;
+			L->ambR += 0.9f * fl; L->ambG += 0.9f * fl; L->ambB += 1.0f * fl;
+			L->fogR += 0.5f * fl; L->fogG += 0.5f * fl; L->fogB += 0.6f * fl;
+		}
 		return;
 	}
 	L->dry = false;
@@ -628,13 +665,15 @@ static void draw_sky(Frame3D* f, V3 cam, float t)
 	(void)t;
 	int mat = r3_mat(f, TEX_WHITE, MODE_MODULATE, PASS_OPAQUE, 0);
 	const Lighting* L = &f->light;
-	Col haze = RGBA((int)(L->fogR * 255), (int)(L->fogG * 255), (int)(L->fogB * 255), 255);
+	Col haze = RGBA((int)(fminf(L->fogR, 1) * 255), (int)(fminf(L->fogG, 1) * 255), (int)(fminf(L->fogB, 1) * 255), 255);
 	enum { RINGS = 5, SEGS = 14 };
-	const float R = 34.0f;
+	const float R = f->farZ * 0.9f;
+	Col zenith = col_lerp(HEXC(0x3A86D8), HEXC(0x2A2040), g_storm);
+	zenith = col_lerp(zenith, HEXC(0xE8E4FF), g_flash);
 	Vtx V[(RINGS + 1) * (SEGS + 1)];
 	for (int a = 0; a <= RINGS; a++) {
 		float el = -0.15f + (PI_F / 2 + 0.15f) * a / RINGS;
-		Col c = col_lerp(haze, HEXC(0x3A86D8), smoothstepf(0.0f, 1.2f, el));
+		Col c = col_lerp(haze, zenith, smoothstepf(0.0f, 1.2f, el));
 		for (int o = 0; o <= SEGS; o++) {
 			float az = TAU_F * o / SEGS;
 			V3 p = v3add(cam, v3(cosf(el) * sinf(az) * R, sinf(el) * R, cosf(el) * cosf(az) * R));
@@ -647,9 +686,12 @@ static void draw_sky(Frame3D* f, V3 cam, float t)
 			r3_quad(f, mat, V[i], V[i + SEGS + 1], V[i + SEGS + 2], V[i + 1]);
 		}
 	int glow = r3_mat(f, TEX_GLOW, MODE_MODULATE, PASS_BLEND, 0);
-	V3 sun = v3madd(cam, L->sunDir, -30.0f);
-	r3_billboard(f, glow, sun, 9.0f, col_alpha(HEXC(0xFFF6D8), 0.9f));
-	r3_billboard(f, glow, sun, 3.0f, HEXC(0xFFFFF4));
+	V3 sun = v3madd(cam, L->sunDir, -R * 0.85f);
+	float sk = R / 30.0f * (1 - g_storm);
+	if (sk > 0.01f) {
+		r3_billboard(f, glow, sun, 9.0f * sk, col_alpha(HEXC(0xFFF6D8), 0.9f));
+		r3_billboard(f, glow, sun, 3.0f * sk, HEXC(0xFFFFF4));
+	}
 }
 
 // the sea seen from above: clear turquoise over the sand, deeper blue
@@ -685,6 +727,19 @@ static void draw_sea_top(Frame3D* f, V3 cam, float t)
 			int a = j * (S + 1) + i;
 			r3_quad(f, mat, V[a], V[a + S + 1], V[a + S + 2], V[a + 1]);
 		}
+	// the open sea beyond, out to the horizon haze
+	int far = r3_mat(f, TEX_WHITE, MODE_MODULATE, PASS_OPAQUE, 0);
+	enum { RING = 16 };
+	float r0 = rmax - 1.0f, r1 = f->farZ * 0.85f;
+	Col deep = col_lerp(HEXC(0x1C6CA8), HEXC(0x1A2236), g_storm);
+	for (int k = 0; k < RING; k++) {
+		float a0 = TAU_F * k / RING, a1 = TAU_F * (k + 1) / RING;
+		V3 p[4] = { v3(cam.x + cosf(a0) * r0, OCEAN_SURFACE - 0.05f, cam.z + sinf(a0) * r0), v3(cam.x + cosf(a0) * r1, OCEAN_SURFACE - 0.05f, cam.z + sinf(a0) * r1),
+		            v3(cam.x + cosf(a1) * r1, OCEAN_SURFACE - 0.05f, cam.z + sinf(a1) * r1), v3(cam.x + cosf(a1) * r0, OCEAN_SURFACE - 0.05f, cam.z + sinf(a1) * r0) };
+		Vtx v[4];
+		for (int q = 0; q < 4; q++) v[q] = vtx(p[q], 0, 0, fog_col(f, p[q], r3_shade(f, p[q], v3(0, 1, 0), deep, 1, true), 0));
+		r3_quad(f, far, v[0], v[1], v[2], v[3]);
+	}
 }
 
 static void quad2(Frame3D* f, int mat, Vtx a, Vtx b, Vtx c, Vtx d)
@@ -722,6 +777,7 @@ static const Tower TOWERS[3] = { { 0, 0, 1.2f, 4.2f }, { -1.9f, 0.6f, 0.65f, 3.0
 bool ocean_push_out(V3* p, float pad)
 {
 	bool hit = false;
+	if (g_castle.ok) return false; // the castle island's walls stop her through its heights
 	const Island* is = &ISLANDS[0];
 	for (int i = 0; i < 3; i++) {
 		float cx = is->x + TOWERS[i].x, cz = is->z + TOWERS[i].z, r = TOWERS[i].r * 1.05f + pad;
@@ -768,7 +824,8 @@ static void draw_islands(Frame3D* f, V3 cam, float t)
 	int rock = r3_mat(f, TEX_SAND, MODE_MODULATE, PASS_OPAQUE, 0);
 	for (int i = 0; i < ISLAND_COUNT; i++) {
 		const Island* is = &ISLANDS[i];
-		if (v3dist(v3(is->x, cam.y, is->z), cam) > 34 + is->r) continue;
+		if (v3dist(v3(is->x, cam.y, is->z), cam) > f->farZ * 0.8f + is->r) continue;
+		if (i == 0 && g_castle.ok) continue; // the castle island model has its own trees
 		if (i == 0) {
 			V3 c = v3(is->x, ocean_ground(is->x, is->z), is->z);
 			draw_castle(f, mat, c, t);
@@ -805,6 +862,12 @@ void ocean_draw(const Ocean* o, Frame3D* f, float time, V3 player)
 	if (v3dist(cam, v3(0, 0, -5)) < 30) draw_arch(f, r3_mat(f, TEX_SAND, MODE_MODULATE, PASS_OPAQUE, 0));
 	draw_features(o, f, cam, time);
 	draw_islands(f, cam, time);
+	if (g_castle.ok) {
+		// storm clouds dim it; lightning lights it up
+		float k = 1 - 0.55f * g_storm + 0.9f * g_flash;
+		float under = cam.y < OCEAN_SURFACE ? 0.75f : 1.0f;
+		r3_level(f, &g_castle, k * under * (1 - 0.1f * g_storm), k * under * (1 - 0.12f * g_storm), k * under * (1 + 0.05f * g_storm));
+	}
 	draw_fish(o, f, time, player);
 	if (!air) draw_shafts(f, cam, time);
 	if (o->sparkleT > 0) {

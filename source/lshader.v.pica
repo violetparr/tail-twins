@@ -1,0 +1,64 @@
+; Tail Twins level shader: big baked scenery (the castle island, the grotto).
+; Lighting is baked into the vertex colours; the GPU places the level, tints it
+; (storm clouds, lightning) and fogs it with distance, so the CPU never touches
+; its vertices.
+
+; Uniforms
+.fvec projView[4]
+.fvec place      ; xyz = offset, w = scale
+.fvec tint       ; rgb multiply
+.fvec fogCol     ; rgb
+.fvec fogEye     ; xyz = eye, w = -density * log2(e)
+
+; Constants
+.constf consts(0.0, 1.0, 0.00392156862745, 0.0)
+.alias  ones   consts.yyyy
+.alias  zeros  consts.xxxx
+.alias  clrdiv consts.zzzz
+
+; Outputs
+.out outpos position
+.out outtc0 texcoord0
+.out outtc1 texcoord1
+.out outclr color
+
+; Inputs
+.alias inpos v0
+.alias intex v1
+.alias inclr v2
+
+.proc main
+	; world position
+	mul r0.xyz, place.wwww, inpos
+	add r0.xyz, place, r0
+	mov r0.w, ones
+
+	dp4 outpos.x, projView[0], r0
+	dp4 outpos.y, projView[1], r0
+	dp4 outpos.z, projView[2], r0
+	dp4 outpos.w, projView[3], r0
+
+	mov outtc0, intex
+	mov outtc1, zeros
+
+	; baked colour x tint
+	mul r1, clrdiv, inclr
+	mul r1, tint, r1
+
+	; how much of it shows through the fog: 2^(-distance * density * log2 e)
+	add r2.xyz, -fogEye, r0
+	dp3 r3.x, r2, r2
+	rsq r3.y, r3.x
+	mul r3.x, r3.x, r3.y
+	mul r3.x, fogEye.w, r3.x
+	ex2 r3.x, r3.x
+
+	; colour = fog + (colour - fog) * keep
+	add r4, -fogCol, r1
+	mul r4, r3.xxxx, r4
+	add r1, fogCol, r4
+	mov r1.w, ones
+	mov outclr, r1
+
+	end
+.end

@@ -3,10 +3,15 @@
 // canyon to the west and the dark Drop to the south. Pearls are hidden all
 // over it, fish school about, and the bottom screen shows a map.
 #pragma once
+#include <stddef.h>
+#include "level.h"
 #include "r3d.h"
 #include "mermaid.h"
 
 #define OCEAN_SURFACE 7.0f
+#define CASTLE_X 30.0f            // the castle island's centre and size
+#define CASTLE_Z 52.0f
+#define CASTLE_SCALE 72.0f
 #define OCEAN_RADIUS 104.0f
 #define OCEAN_CELL 9.0f
 #define OCEAN_CELLS 24            // feature cells per side
@@ -45,7 +50,12 @@ typedef struct {
 } Ocean;
 
 void ocean_init(Ocean* o);
-float ocean_ground(float x, float z);
+float ocean_ground(float x, float z);   // whatever she stands on: seabed, island or castle
+float ocean_seabed(float x, float z);   // the sea floor and sculpted islands only
+// The castle island model (data/castle_level.bin), handed over before game_init().
+void ocean_set_castle(const void* blob, size_t size);
+extern Level g_castle;
+extern float g_storm, g_flash;
 int ocean_region(float x, float z);
 V3 ocean_spawn(float* yaw);       // just outside the grotto arch
 // pearl i (cell index) exists? fills its position

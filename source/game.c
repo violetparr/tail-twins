@@ -125,6 +125,8 @@ void game_init(Game* g, const char* saveDir, uint32_t seed)
 	memcpy(g->recent, REC, sizeof(REC));
 	world_init(g);
 	ocean_init(&g->ocean);
+	g->camFov = 50;
+	story_init(g);
 	if (g->saveDir[0]) {
 		char opath[192];
 		snprintf(opath, sizeof(opath), "%s/ocean.sav", g->saveDir);
@@ -791,6 +793,15 @@ static void set_swim(Game* g, bool on)
 		m->onLand = false;
 		m->legT = 0;
 		g->ocean.region = -1;
+		if (g->story.castInit && g->story.chapter == CH_NEW) story_start_opening(g);
+		else if (story_swim_locked(g)) {
+			// no tail yet: she's back on Coralbloom where she washed up
+			V3 sp = story_stranded_spot(&yaw);
+			m->onLand = true;
+			m->legT = 1;
+			mermaid_teleport(m, v3add(sp, v3(0, custom_land_height(), 0)), yaw);
+			g->ocYaw = yaw;
+		}
 	} else {
 		mermaid_teleport(m, STUDIO_POS, 0);
 		m->openWater = false;
@@ -822,6 +833,23 @@ static void update_camera(Game* g, const Input* in, float dt)
 {
 	Mermaid* m = &g->twins[g->sel];
 	V3 focus, eyeT;
+	Story* st = &g->story;
+	g->camFov += (50 - g->camFov) * (1 - expf(-4 * dt));
+	if (st->camOn && g->swimMode) {
+		// the story frames the shot; cutscenes cut, conversations glide
+		V3 e = st->camEye, t = st->camTarget;
+		if (st->shake > 0.001f) {
+			float k = st->shake;
+			e = v3add(e, v3(k * fsin(g->time * 41), k * fsin(g->time * 37 + 1), k * fsin(g->time * 43 + 2)));
+			t = v3add(t, v3(k * fsin(g->time * 29 + 3), k * fsin(g->time * 31 + 4), 0));
+		}
+		float kk = st->active ? 1 : 1 - expf(-5 * dt);
+		g->camEye = g->camInit ? v3lerp(g->camEye, e, kk) : e;
+		g->camTarget = g->camInit ? v3lerp(g->camTarget, t, kk) : t;
+		g->camFov = st->active ? st->fov : g->camFov + (st->fov - g->camFov) * (1 - expf(-5 * dt));
+		g->camInit = true;
+		return;
+	}
 	if (g->swimMode) {
 		// orbit with the C-Stick, or L / R
 		float turn = in->cX + ((in->held & BTN_R) ? 1.0f : 0.0f) - ((in->held & BTN_L) ? 1.0f : 0.0f);
@@ -886,9 +914,24 @@ static void update_camera(Game* g, const Input* in, float dt)
 	g->camInit = true;
 }
 
+bool game_wants_start(const Game* g) { return g->story.active; }
+
+static void update_camera(Game* g, const Input* in, float dt);
+
 void game_update(Game* g, const Input* in, float dt)
 {
 	g->time += dt;
+	bool storyHas = g->swimMode && (g->story.active || g->story.talkWho >= 0);
+	if (!storyHas && g->swimMode && g->twins[g->sel].onLand) storyHas = story_update(g, in, dt); // A beside one of the folk starts a chat
+	else if (!storyHas) g->story.nearFolk = -1;
+	else story_update(g, in, dt);
+	if (storyHas) {
+		// a cutscene or a conversation: the story moves everyone
+		update_camera(g, in, dt);
+		world_update(g, dt);
+		if (g->toastT > 0) g->toastT -= dt;
+		return;
+	}
 	// out in the sea, L and R turn the camera; in the studio they pick a twin
 	if (!g->swimMode && (in->down & BTN_L)) select_twin(g, 0);
 	if (!g->swimMode && (in->down & BTN_R)) select_twin(g, 1);
@@ -970,7 +1013,11 @@ void game_update(Game* g, const Input* in, float dt)
 			float ng = ocean_ground(np.x, np.z);
 			ocean_push_out(&np, 0.45f); // walk round the castle walls
 			ng = ocean_ground(np.x, np.z);
-			if (ng > gh + 0.6f) np = m->pos; // too steep to climb
+			if (story_swim_locked(g) && ng < OCEAN_SURFACE - 0.6f) {
+				// no tail yet: she can only paddle at the water's edge
+				np = m->pos;
+				if (g->toastT <= 0) { snprintf(g->toast, sizeof(g->toast), "Too deep! No magic, no tail..."); g->toastT = 2; }
+			} else if (ng > gh + 0.6f) np = m->pos; // too steep to climb
 			else gh = ng;
 			float bob = fabsf(fsin(m->walkPhase)) * 0.035f * clampf(m->walkSpeed / 2.0f, 0, 1);
 			np.y = fmaxf(gh, OCEAN_SURFACE - 1.2f) + custom_land_height() + bob;
@@ -991,6 +1038,7 @@ void game_update(Game* g, const Input* in, float dt)
 	if (m->onLand) { thrust = 0; sy = sp = 0; }
 	if (g->swimMode && !m->onLand) ocean_steer(&g->ocean, m, dt);
 	mermaid_update(m, sy, sp, thrust, g->swimMode, STUDIO_POS, dt, g->time, g->wave * 1.2f);
+	if (g->swimMode) story_update_cast(g, dt);
 	if (g->swimMode) {
 		Ocean* o = &g->ocean;
 		if (o->sparkleT > 0) o->sparkleT -= dt;
@@ -1028,24 +1076,31 @@ void game_update(Game* g, const Input* in, float dt)
 	}
 }
 
-void game_render(Game* g, Frame3D* top, DrawList* bot)
+void game_render(Game* g, Frame3D* top, DrawList* bot, DrawList* over)
 {
 	Camera cam;
 	cam.eye = g->camEye;
 	cam.target = g->camTarget;
-	cam.fovy = 50.0f * PI_F / 180.0f;
-	cam.focus = v3dist(cam.eye, cam.target);
+	cam.fovy = (g->camFov > 5 ? g->camFov : 50.0f) * PI_F / 180.0f;
+	cam.focus = fminf(v3dist(cam.eye, cam.target), 8.0f);
 	r3_begin(top, &cam);
 	if (g->swimMode) ocean_lighting(&top->light, g->time, cam.eye.y);
 	else world_lighting(&top->light, g->time);
-	top->clear = RGBA((int)(top->light.fogR * 255), (int)(top->light.fogG * 255), (int)(top->light.fogB * 255), 255);
+	if (g->swimMode) top->farZ = cam.eye.y > OCEAN_SURFACE ? 170.0f : 70.0f;
+	top->clear = RGBA((int)(fminf(top->light.fogR, 1) * 255), (int)(fminf(top->light.fogG, 1) * 255), (int)(fminf(top->light.fogB, 1) * 255), 255);
 	if (g->swimMode) {
 		ocean_draw(&g->ocean, top, g->time, g->twins[g->sel].pos);
 		if (cam.eye.y < OCEAN_SURFACE) world_draw_particles(g, top);
 	} else world_draw(g, top);
 	mermaid_draw(&g->twins[g->sel], top);
+	if (g->swimMode) story_draw(g, top);
 	r3_finish(top);
 
 	dl_clear(bot);
-	ui_run(g, bot, NULL);
+	if (over) {
+		if (g->swimMode) story_overlay(g, over);
+		else dl_clear(over);
+	}
+	if (g->swimMode && (g->story.active || g->story.talkWho >= 0)) story_bottom(g, bot);
+	else ui_run(g, bot, NULL);
 }

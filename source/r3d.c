@@ -17,10 +17,20 @@ void r3_begin(Frame3D* f, const Camera* cam)
 	f->ntri = 0;
 	f->nmat = 0;
 	f->nbatch = 0;
+	f->nlevel = 0;
+	f->farZ = 60.0f;
 	f->cam = *cam;
 	f->cam.fwd = v3norm(v3sub(cam->target, cam->eye));
 	f->cam.right = v3norm(v3cross(f->cam.fwd, v3(0, 1, 0)));
 	f->cam.up = v3cross(f->cam.right, f->cam.fwd);
+}
+
+void r3_level(Frame3D* f, const Level* L, float r, float g, float b)
+{
+	if (!L || !L->ok || f->nlevel >= R3_MAX_LEVELS) return;
+	LevelDraw* d = &f->levels[f->nlevel++];
+	d->L = L;
+	d->tint[0] = r; d->tint[1] = g; d->tint[2] = b;
 }
 
 static int find_mat(Frame3D* f, int tex, int mode, int pass, Col base, int mask)

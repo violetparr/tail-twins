@@ -5,6 +5,7 @@
 #pragma once
 #include "gfx.h"
 #include "math3d.h"
+#include "level.h"
 
 enum { MODE_MODULATE, MODE_OVERLAY }; // overlay: mix(base, tex.rgb, tex.a) * light
 enum { PASS_OPAQUE, PASS_CUTOUT, PASS_BLEND };
@@ -38,8 +39,12 @@ typedef struct {
 // Per-vertex light result
 typedef struct { float r, g, b, spec, hue, fog; } Light;
 
-#define R3_MAX_TRIS 14000
+#define R3_MAX_TRIS 18000
 #define R3_MAX_MATS 64
+
+// a level drawn this frame: baked colours times tint, then fogged by distance
+typedef struct { const Level* L; float tint[3]; } LevelDraw;
+#define R3_MAX_LEVELS 2
 
 typedef struct {
 	Tri3 tris[R3_MAX_TRIS];
@@ -52,7 +57,12 @@ typedef struct {
 	Camera cam;
 	Lighting light;
 	Col clear;
+	LevelDraw levels[R3_MAX_LEVELS];
+	int nlevel;
+	float farZ;          // far clip distance (metres)
 } Frame3D;
+
+void r3_level(Frame3D* f, const Level* L, float r, float g, float b);
 
 void r3_begin(Frame3D* f, const Camera* cam);
 int r3_mat(Frame3D* f, int tex, int mode, int pass, Col base);

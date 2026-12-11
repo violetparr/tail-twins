@@ -64,6 +64,16 @@ typedef struct {
 	float undul, bank;    // body wave (pitch) and lean into turns while swimming
 	uint8_t chairModel;   // which imported model her hair chains belong to
 	uint32_t key;
+	// --- characters other than the heroine, and acting for the story
+	int8_t modelSea, modelLand; // imported models for each form (MODEL_*, -1 none)
+	int8_t texVariant;    // -1: the model's own colours, else a recoloured copy
+	float scale;          // 1 = as imported
+	uint8_t pose;         // POSE_*: what her arms are doing
+	float poseW;          // 0 natural .. 1 fully in the pose
+	float lookYaw, lookPitch; // turn of the head on top of the natural drift
+	bool procedural;      // drawn with the built-in sculpted body (the sea witch)
+	float faceYaw;        // out of the water and not swimming, she turns to face this way
+	bool hidden;
 } Mermaid;
 
 void mermaid_init(Mermaid* m, Look* look, int twin, V3 pos);
@@ -72,6 +82,7 @@ void mermaid_update(Mermaid* m, float steerYaw, float steerPitch, float thrust, 
 void mermaid_draw(const Mermaid* m, Frame3D* f);
 
 V3 mermaid_local(const Mermaid* m, V3 l);
+void mermaid_set_models(Mermaid* m, int sea, int land); // MODEL_* for each form, -1 none
 // Move her and everything that trails behind her (hair, tail, fins) at once.
 void mermaid_teleport(Mermaid* m, V3 pos, float yaw);
 V3 mermaid_tail_point(const Mermaid* m, float u);

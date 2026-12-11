@@ -6,6 +6,7 @@
 #include "paint.h"
 #include "r3d.h"
 #include "ocean.h"
+#include "story.h"
 
 enum {
 	BTN_A = 1 << 0, BTN_B = 1 << 1, BTN_X = 1 << 2, BTN_Y = 1 << 3,
@@ -31,7 +32,7 @@ enum { CT_SKIN, CT_TAIL, CT_SCALES, CT_TOP, CT_FINS, CT_CROWN, COLOUR_TARGETS };
 
 typedef struct { V3 p; float r, vy, wob; } Bubble;
 
-typedef struct {
+typedef struct Game {
 	Look looks[2];
 	Mermaid twins[2];
 	int sel, group, tab;
@@ -58,6 +59,8 @@ typedef struct {
 	V3 camTarget, camEye;
 	bool camInit;
 	float ocYaw, ocPitch;   // out in the ocean: the way the camera looks, and how high it sits
+	float camFov;           // degrees
+	Story story;
 
 	// world
 	Bubble bubbles[MAX_BUBBLES];
@@ -81,7 +84,9 @@ typedef struct {
 
 void game_init(Game* g, const char* saveDir, uint32_t seed);
 void game_update(Game* g, const Input* in, float dt);
-void game_render(Game* g, Frame3D* top, DrawList* bottom);
+void game_render(Game* g, Frame3D* top, DrawList* bottom, DrawList* topOverlay);
+// START skips a cutscene instead of quitting
+bool game_wants_start(const Game* g);
 void game_save(Game* g, bool force);
 void game_set_name(Game* g, int twin, const char* name);
 

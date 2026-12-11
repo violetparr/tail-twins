@@ -175,8 +175,8 @@ static void update_frames(Mermaid* m)
 	m->body.z = v3rot(H, X, a);
 	m->body.y = v3rot(m->body.y, m->body.z, sway);
 	m->body.x = v3cross(m->body.y, m->body.z);
-	float nod = -m->tilt * 1.05f + fsin(m->t * 0.7f + m->phase) * 0.04f;
-	float turn = fsin(m->t * 0.45f + m->phase * 3) * 0.1f * (1 - m->tilt);
+	float nod = -m->tilt * 1.05f + fsin(m->t * 0.7f + m->phase) * 0.04f + m->lookPitch;
+	float turn = fsin(m->t * 0.45f + m->phase * 3) * 0.1f * (1 - m->tilt) + m->lookYaw;
 	Basis h;
 	h.x = m->body.x;
 	h.y = v3rot(m->body.y, m->body.x, nod);
@@ -470,8 +470,12 @@ void mermaid_init(Mermaid* m, Look* look, int twin, V3 pos)
 	m->twin = twin;
 	m->pos = pos;
 	m->phase = twin * 1.7f;
+	m->modelSea = MODEL_HERO_SEA;
+	m->modelLand = MODEL_HERO_LAND;
+	m->texVariant = -1;
+	m->scale = 1;
 	update_frames(m);
-	m->tailLen = look->model && custom_available() ? custom_tail_len() : 0.85f + s01(look->tailLen) * 0.4f;
+	m->tailLen = custom_uses(m) ? custom_tail_len_of(m) : 0.85f + s01(look->tailLen) * 0.4f;
 	chain_init(&m->tail, pos, v3(0, -1, 0), TAIL_NODES, m->tailLen / (TAIL_NODES - 1));
 	build_hair(m);
 	m->key = config_key(look);
@@ -513,7 +517,7 @@ void mermaid_update(Mermaid* m, float steerYaw, float steerPitch, float thrust, 
 	uint32_t key = config_key(l);
 	if (key != m->key) {
 		m->key = key;
-		float newLen = l->model && custom_available() ? custom_tail_len() : 0.85f + s01(l->tailLen) * 0.4f;
+		float newLen = custom_uses(m) ? custom_tail_len_of(m) : 0.85f + s01(l->tailLen) * 0.4f;
 		m->chairInit = false;
 		if (fabsf(newLen - m->tailLen) > 1e-4f) {
 			m->tailLen = newLen;
@@ -555,7 +559,7 @@ void mermaid_update(Mermaid* m, float steerYaw, float steerPitch, float thrust, 
 		m->vel = v3madd(m->vel, to, 6.0f * dt);
 		m->vel = v3mul(m->vel, expf(-3.5f * dt));
 		m->vel.y += fcos(m->t * 1.1f + m->phase) * (0.01f + 0.05f * s01(l->sway)) * dt;
-		float dy = angdiff(0, m->yaw);
+		float dy = angdiff(m->faceYaw, m->yaw);
 		m->yaw += dy * (1 - expf(-2.0f * dt));
 		m->pitch *= expf(-3.0f * dt);
 		m->tilt += (0 - m->tilt) * (1 - expf(-2.5f * dt));
@@ -648,7 +652,7 @@ void mermaid_update(Mermaid* m, float steerYaw, float steerPitch, float thrust, 
 	}
 
 	// --- hair locks
-	if (l->model && custom_available()) custom_update(m, dt, time, ripple, flutter);
+	if (custom_uses(m)) custom_update(m, dt, time, ripple, flutter);
 	else {
 		float fl = s01(l->hairFloat), soft = s01(l->hairSoft);
 		// Only the first couple of segments hold their shape firmly; past that the
@@ -1342,8 +1346,9 @@ static void draw_crown(const Mermaid* m, Frame3D* f)
 void mermaid_draw(const Mermaid* m, Frame3D* f)
 {
 	float knee = f->light.knee;
+	if (m->hidden) return;
 	f->light.knee = 0.8f; // soft highlights keep skin from burning out
-	if (m->look->model && custom_available()) {
+	if (custom_uses(m)) {
 		custom_draw(m, f);
 		f->light.knee = knee;
 		return;
@@ -1370,6 +1375,14 @@ void mermaid_draw(const Mermaid* m, Frame3D* f)
 static void shift_chain(Chain* c, V3 d)
 {
 	for (int i = 0; i < c->n; i++) { c->p[i] = v3add(c->p[i], d); c->o[i] = v3add(c->o[i], d); }
+}
+
+void mermaid_set_models(Mermaid* m, int sea, int land)
+{
+	m->modelSea = (int8_t)sea;
+	m->modelLand = (int8_t)land;
+	m->key = 0; // re-measures her tail and rebuilds her hair next update
+	m->chairInit = false;
 }
 
 void mermaid_teleport(Mermaid* m, V3 pos, float yaw)

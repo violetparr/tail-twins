@@ -185,8 +185,14 @@ void tex_init_all(void)
 	alloc_tex(TEX_WHITE, 8, 8, false);
 	alloc_tex(TEX_MODEL, 8, 8, false); // replaced by custom_load() when a model is bundled
 	for (int i = 0; i < 64; i++) g_tex[TEX_MODEL].px[i] = RGBA(255, 255, 255, 255);
-	alloc_tex(TEX_MODEL2, 8, 8, false);
-	for (int i = 0; i < 64; i++) g_tex[TEX_MODEL2].px[i] = RGBA(255, 255, 255, 255);
+	for (int k = 1; k <= TEX_MODEL_LAST - TEX_MODEL; k++) {
+		alloc_tex(TEX_MODEL + k, 8, 8, false);
+		for (int i = 0; i < 64; i++) g_tex[TEX_MODEL + k].px[i] = RGBA(255, 255, 255, 255);
+	}
+	for (int k = 0; k <= TEX_VARIANT_LAST - TEX_VARIANT0; k++) {
+		alloc_tex(TEX_VARIANT0 + k, 8, 8, false);
+		for (int i = 0; i < 64; i++) g_tex[TEX_VARIANT0 + k].px[i] = RGBA(255, 255, 255, 255);
+	}
 	for (int i = 0; i < 64; i++) g_tex[TEX_WHITE].px[i] = RGBA(255, 255, 255, 255);
 	for (int d = 0; d < 4; d++) {
 		alloc_tex(TEX_HAIR_SILK + d, HAIR_TW, HAIR_TH, false);
