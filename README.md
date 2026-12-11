@@ -23,6 +23,16 @@ A 3D homebrew game for the Nintendo 3DS about two mermaid princess sisters, Cora
 - **Water sliders:** Ripple, Flutter, Float, Hair flow, Fin flow, Sway, and a *Make a wave* button.
 - Saves from build 0.2 carry over: names, styles, colours, and your face and tail paintings. Fins start fresh because they are now drawn freely.
 
+**Build 1.1: faster**
+- **Real-speed movement:** the game used to advance a fixed 1/60 s each frame, so whenever the 3DS dropped below 60 fps everything played in slow motion. It now catches up with extra steps, so walking, swimming and cutscenes move at real speed even when the frame rate dips.
+- **Much less drawing:**
+  - The castle island is split into 64 pieces, and only the pieces on screen are drawn.
+  - From further than 22 m away, a light 3,900-triangle copy of the castle island is drawn instead of the full 14,000-triangle one.
+  - Characters, ground and anything else off screen or behind the camera are skipped before they're lit or sent to the GPU.
+  - The island folk only move when you're near them, and at half rate when they're a little way off.
+  - In the test harness, the number of triangles drawn in the opening fell by about 60%, and CPU time per frame by about 30%.
+- **SELECT** now shows the frame rate, CPU and GPU time per frame, and the triangle count. If something feels slow, those numbers show where the time goes.
+
 **Build 1.0: Chapter 1, The Storm**
 - **A story begins.** On a new game, pressing A to head out plays the opening cutscene (START skips it):
   - Two princesses, our heroine and her friend Marigold, spend a sunny day on the castle island. There are sweeping aerial shots, a stroll along the castle walk, a slow look at the castle and a walk on the beach.
@@ -113,7 +123,7 @@ The script needs numpy and Pillow.
 | B | Ocean: dive |
 | Y | Hold to dash (or run on land) |
 | X | Ocean: home to the studio · Studio: undo the last paint stroke |
-| SELECT | Show / hide the frame rate |
+| SELECT | Show / hide the frame rate and CPU / GPU timings |
 | Tap the selected twin's name | Rename her |
 | START | Skip a cutscene · otherwise save and quit |
 
